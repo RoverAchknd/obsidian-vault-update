@@ -1,142 +1,227 @@
 ---
 name: obsidian-vault-update
-description: 当用户提供、上传或投放 Markdown 文件，并要求增量更新 Obsidian Vault 的知识图谱时使用：读取源文件，依据 Vault 既有约束与结构创建或更新节点、合并受管属性、去重维护关联链接，保护冻结区（自动生成区）与手写区，输出变更报告；重复执行幂等，约束冲突时停止写入并提示用户。触发场景：更新 vault、更新知识图谱、把这篇 md 入库、处理投放区、/obsidian-vault-update。
+description: Use when the user provides, uploads or drops Markdown files and asks for an incremental Obsidian Vault knowledge-graph update, or asks to switch/generate native graph-view presets (v2). It reads source files, creates or updates nodes, properties, links and the index under the vault's existing constraints (idempotent, frozen zones read-only, conflicts never overwrite), and can generate native bookmark graph presets: per-category graphs and strong/weak link modes. Compatible with Windows/macOS/Linux and mainstream Obsidian versions; when incompatible it degrades to manual steps automatically. Triggers: update vault, update knowledge graph, file this markdown, process the inbox, switch strong/weak mode, generate a graph per category, check Obsidian compatibility, /obsidian-vault-update.
 agent_created: true
 ---
 
-# Obsidian Vault 增量图谱更新
+# Obsidian Vault Incremental Graph Update (v2)
 
-把一份或多份 Markdown 源文件增量写入 Obsidian Vault 的受管知识区（默认 `knowledge/nodes/`），同时维护节点属性、关联链接与索引，并产出可审计的变更报告。核心约束：**冻结区只读、受管区块之外不覆盖、重复执行幂等、约束冲突不静默覆盖**。
+Write Markdown source files incrementally into an Obsidian vault's managed knowledge area (default `knowledge/nodes/`), maintaining node properties, links and the index, and on demand generating **Obsidian native graph-view presets** (per-category graphs, strong/weak link modes), plus an auditable change report.
 
-## 何时使用
+Core rules (unchanged since v1): **frozen zones are read-only, nothing outside managed blocks is overwritten, repeated runs are idempotent, constraint conflicts never overwrite silently.**
+v2 is backward compatible by default: without the `graph` subcommand and without graph options, `bootstrap` / `update` / `rollback` produce the same output and writes as v1; old configs (no `graph` key) work directly.
 
-- 用户给出一个或多个 `.md` 文件路径/附件，要求「更新进 Vault / 入库 / 更新知识图谱 / 建立关联」。
-- 用户把 `.md` 投放到配置的 `inbox` 目录，要求「处理投放区」。
-- 用户要求重新处理同一批文件以同步其最新内容。
-- 用户要求查看某次更新的变更报告或回滚某次更新。
+## When to use
 
-**不适用**（改用其他机制，不要硬套本 Skill）：
+- The user gives a `.md` path or attachment and asks to "update the vault / file this in / update the knowledge graph / link it up".
+- The user drops `.md` files into the configured `inbox` directory and asks to "process the inbox".
+- The user asks to reprocess the same batch to sync its latest content, or to view a report or roll back an earlier update.
+- **v2 graph presets**: the user asks to "switch to weak mode / back to strong mode", "generate a graph per category", "refresh the graph bookmark presets", or "check Obsidian compatibility".
+- The user asks for `doctor` to self-check the current platform, Obsidian version and bookmark config compatibility.
 
-| 诉求 | 应使用 |
+**Not applicable** (use another mechanism instead of forcing this skill):
+
+| Request | Use instead |
 |---|---|
-| 从零批量生成整套索引仓库 | `obsidian-vault-index` |
-| 单篇笔记零侵入融入既有手写区、不维护索引 | `obsidian-note-integrate` |
-| 修改自动生成区（`工具/` 等冻结目录）的内容 | 改生成器配置后重跑对应生成器 |
-| 只想润色/改写一篇笔记，不涉及图谱 | 直接编辑该文件 |
+| Generate a whole index repository from scratch in bulk | `obsidian-vault-index` |
+| Slip one note into an existing handwritten area without touching the index | `obsidian-note-integrate` |
+| Change content inside the auto-generated area (frozen directories such as `tools/`) | Edit the generator config and rerun that generator |
+| Only polish or rewrite one note, no graph involved | Edit the file directly |
+| Independent multi-pane graph views from third-party plugins (Juggl / Graphs Plus / Extended Graph) | Not included here; this skill uses only the core native graph view and core Bookmarks |
 
-## 触发方式
+## How it is triggered
 
-1. **显式提供文件**：用户给出路径、引用附件或直接粘贴保存成文件后说「更新 vault / 入库」。
-2. **投放目录**：用户把 `.md` 放进配置的 `inbox_dir`（例如 `<vault>/vault-update-inbox/`），再说「处理投放区 / 处理 inbox」。
-3. **显式调用**：用户输入 `/obsidian-vault-update` 或提到「vault-update」。
+1. **File given explicitly**: the user gives a path, attaches a file, or pastes content saved to a file and says "update the vault / file it in".
+2. **Drop folder**: the user puts `.md` files into the configured `inbox_dir` and says "process the inbox".
+3. **Explicit call**: the user types `/obsidian-vault-update` or mentions "vault-update".
+4. **Graph mode conversation (v2)**: when the user says "use weak mode / weak mode saves resources / switch back to strong / generate category graphs", call the `graph` subcommand (see "v2 graph presets").
 
-WorkBuddy 当前**没有系统级文件监听钩子**，所以「投放到目录后自动执行」必须由会话内触发（用户发话）或本机另行配置 automation 定时调用；不要向用户声称会自动后台监听。
+Most agent runtimes expose **no system-level file-watch hook**, so "run automatically after a drop" must be triggered inside a session (the user speaks) or wired to a separate scheduled automation on the machine. Do not claim the skill watches folders in the background.
 
-## 输入要求
+## Input requirements
 
-- **格式**：UTF-8（允许 BOM）的 `.md`；其余编码（GBK 等）会报 `SOURCE_ENCODING`。
-- **大小**：单文件 ≤ `max_source_bytes`（默认 1,048,576 字节）。
-- **必填字段**（名称由配置的 `managed_fields` 决定，默认示例为 `id` / `title` / `type` / `domains` / `status`）：
-  - `id` 可省略，由文件名规范化为 ASCII kebab-case slug；若显式提供则必须满足 `^[a-z0-9]+(-[a-z0-9]+)*$` 且 ≤80 字符。
-  - `title` 可来自 frontmatter 或正文第一个 H1；都没有则不通过。
-  - 枚举字段必须在配置的 `values` 内；列表字段每一项必须在 `vocabulary` 内。
-- **关联**：frontmatter `links`（可配置 `link_field`）为列表，每项可写 `"[[target]]"`、`"[[target|label]]"` 或 `"target"`；`target` 必须是 Vault 内已存在的笔记 stem，或同一批要创建的节点 id，否则默认报 `DANGLING_LINK`。
-- **正文**：不得包含 `<!-- vault-update:` 受管标记（报 `MANAGED_MARKER_IN_SOURCE`）。
-- **不可作为源**：非 `.md`、符号链接指向 Vault 外、超过大小上限、空文件。
+- **Format**: `.md` in UTF-8 (BOM allowed); other encodings (GBK and so on) fail with `SOURCE_ENCODING`.
+- **Size**: one file up to `max_source_bytes` (default 1,048,576 bytes).
+- **Required fields** (names come from the configured `managed_fields`; the default example uses `id` / `title` / `type` / `domains` / `status`):
+  - `id` may be omitted: it is derived from the file name as an ASCII kebab-case slug; if supplied, it must match `^[a-z0-9]+(-[a-z0-9]+)*$` and be at most 80 characters.
+  - `title` may come from the frontmatter or the first body H1; if neither exists, the source fails.
+  - Enum fields must be inside the configured `values`; every list item must be inside the configured `vocabulary`.
+- **Links**: the frontmatter `links` list (key configurable via `link_field`) may write each entry as `"[[target]]"`, `"[[target|label]]"` or `"target"`; `target` must be an existing note stem in the vault or a node id created in the same batch, otherwise the default is `DANGLING_LINK`.
+- **Body**: must not contain a `<!-- vault-update:` managed marker (`MANAGED_MARKER_IN_SOURCE`).
+- **Cannot be a source**: anything that is not `.md`, a symlink pointing outside the vault, a file over the size limit, or an empty file.
 
-## 前置：配置
+## Prerequisite: configuration
 
-跨平台默认配置路径：`~/.vault-update/config.json`（可用 `--config <path>` 或环境变量 `VAULT_UPDATE_CONFIG` 覆盖）。仓库的 `config/config.example.json` 是占位模板；配置包含真实路径，**不随仓库分发**。
+Cross-platform default config path: `~/.vault-update/config.json` (override with `--config <path>` or the `VAULT_UPDATE_CONFIG` environment variable). The repository's `config/config.example.json` is a placeholder template; real paths must never be committed or shipped.
 
-首次使用且没有配置时：
+First-time setup without a config:
 
-1. 复制 `config/config.example.json` 到 `~/.vault-update/config.json`；
-2. 把 `vault_path` 改为目标 Vault 的绝对路径；按 Vault 实际结构设置 `knowledge_dir`、`frozen_paths`、`frozen_markers`、`id_field`、`title_field`、`managed_fields`、`link_field`、`inbox_dir`；
-3. 先跑 `python scripts/vault_update.py bootstrap --config <path>` 只读采样，核对 `frozen_dirs` / `frozen_files` / `frontmatter_keys` 是否符合预期。
+1. Copy `config/config.example.json` to `~/.vault-update/config.json`.
+2. Set `vault_path` to the absolute path of the target vault; match your vault's actual structure in `knowledge_dir`, `frozen_paths`, `frozen_markers`, `id_field`, `title_field`, `managed_fields`, `link_field`, `inbox_dir`.
+3. **v2 graph presets (optional but recommended)**: confirm the roles in the `graph` section (`category_field`, `status_field`, `confidence_field`) and make sure `graph.weak.exclude_status` / `exclude_confidence` match the values used in your vocabulary. If your vault uses non-English field names, write those exact names in the config; the auto-detection already recognizes legacy non-ASCII aliases for status and confidence (escaped as `\uXXXX` literals in the code).
+4. Run `python scripts/vault_update.py bootstrap --config <path>` for a read-only sample, then `doctor` and `graph --dry-run` to verify.
 
-配置字段语义、校验规则、冻结区识别与冲突代码见 `references/constraints.md`。
+Config field semantics, validation rules, frozen-zone detection and conflict codes live in `references/constraints.md`; the `graph` section is documented field by field in `references/config.md` and `references/graph-v2.md`.
 
-## 处理流程
+## Workflow (v1 incremental update, default behavior unchanged)
 
-在 Skill 目录下执行（`scripts/` 与 `SKILL.md` 同级）：
+Run from the skill directory (`scripts/` sits next to `SKILL.md`):
 
 ```bash
-# 0）只读采样（首次或 Vault 结构变化后）
+# 0) read-only sampling (first run, or after the vault structure changed)
 python scripts/vault_update.py bootstrap --config <CONFIG>
 
-# 1）预演：不写 Vault，只看将发生什么
+# 1) dry run: see what would happen without touching the vault
 python scripts/vault_update.py update --config <CONFIG> --files <a.md> <b.md> --dry-run
 
-# 2）正式更新（源文件在 inbox 时用 --inbox）
+# 2) real update (use --inbox when sources sit in the inbox)
 python scripts/vault_update.py update --config <CONFIG> --files <a.md>
 python scripts/vault_update.py update --config <CONFIG> --inbox
 
-# 3）回滚某次 apply
+# 3) roll back an apply run (graph preset runs included)
 python scripts/vault_update.py rollback --config <CONFIG> --run-id <RUN_ID>
 ```
 
-脚本内部顺序（不要绕过脚本手工改受管文件）：
+Internal order inside the script (do not bypass the script to hand-edit managed files):
 
-1. 读配置并校验路径安全（`knowledge_dir` 不得落在冻结区；`state_dir` 不得位于 Vault 内）。
-2. 采样 Vault：md 清单、stem 索引、frontmatter 字段、冻结区（`frozen_paths` + `维护` 字段标记 + 目录级占比）。
-3. 加载源文件并规范化：BOM/行尾、拆 frontmatter 与正文、推导 `id`/`title`、提取 `links`。
-4. 校验约束（字段类型、枚举、词表、必填、slug 合法性、stem 冲突、冻结目标、悬空链接、同批重复 id）。任何硬冲突 → 该源**整体不写**。
-5. 与既有节点合并：受管属性以源为准；检测受管区是否被手工改过（哈希）；更新正文与链接时只替换受管区块。
-6. 生成计划（节点：create / update / noop；索引：重建或跳过）。
-7. 落盘前快照全库哈希 → 写入（UTF-8 无 BOM、LF、原子替换）→ 落盘后再快照，验证「实际变化 ⊆ 计划变化」。
-8. 写 manifest 与状态（库外 `state_dir`），写 Markdown 报告到 `<state_dir>/reports/<run_id>.md`；inbox 源文件移入 `processed/`（成功）或 `conflicts/`（失败）。
-9. 向用户汇报（见下）。
+1. Load the config and validate path safety (`knowledge_dir` must not fall inside a frozen zone; `state_dir` must not sit inside the vault).
+2. Sample the vault: Markdown inventory, stem index, frontmatter keys, frozen zones (`frozen_paths` + maintenance-field markers + directory ratio).
+3. Load and normalize sources: BOM and line endings, split frontmatter and body, derive `id` / `title`, extract `links`.
+4. Validate constraints (field types, enums, vocabulary, required fields, slug validity, stem collision, frozen target, dangling links, duplicate ids in the batch). Any hard conflict -> that source is **not written at all**.
+5. Merge with an existing node: managed properties come from the source; detect whether the managed area was edited by hand (hash); when updating the body and links, replace only the managed blocks.
+6. Build the plan (nodes: create / update / noop; index: rebuild or skip).
+7. Snapshot whole-vault hashes before writing -> write (UTF-8 without BOM, LF, atomic replace) -> snapshot again and verify "actual changes are a subset of planned changes".
+8. Write the manifest and state (outside the vault in `state_dir`) and a Markdown report at `<state_dir>/reports/<run_id>.md`; move inbox sources into `processed/` (success) or `conflicts/` (failure).
+9. Report to the user (see below).
 
-## 幂等与「不覆盖无关内容」
+## v2 enhancement 1: cross-platform / multi-version adaptation
 
-- **幂等**：同一源重复运行且未变化 → 节点与索引字节不变（`noop`），报告标为「未变」，不会追加重复节点/链接/区块。链接按 `target` 去重，同一目标的多个别名只保留首个。
-- **受管边界**：节点文件里只有这些区域归脚本维护——受管 frontmatter 字段、`<!-- vault-update:content:begin … -->…<!-- vault-update:content:end -->`、`<!-- vault-update:links:begin -->…<!-- vault-update:links:end -->`、以及 `_index.md` 整文件。**区块外正文、未受管字段、其他笔记一个字节都不改**。
-- **冻结区**：`工具/`、`技能使用/` 等生成区只读；脚本不会写入、不会移动、不会删除它们。
-- **手工修改检测**：若受管区块或受管属性在 Vault 内被手动改过，下次更新会报 `MANUAL_EDIT` 并**拒绝覆盖**；需用户合并后重跑，或用户明确同意后用 `--accept-manual-edits`。
-- **回滚**：每次 apply 生成 manifest 与备份；`rollback --run-id` 校验「当前文件仍等于上次写入版本」后恢复，已被再次修改的文件拒绝回滚。
+- **Platforms**: Windows / macOS / Linux use only the Python standard library (`pathlib`, atomic `os.replace`, `~` expansion for the home path); no PowerShell or shell-specific syntax. On any other platform, `graph` degrades to manual steps automatically.
+- **Obsidian versions**: graph bookmarks rely on core **Bookmarks** (available since 1.2). Auto-write gates: Obsidian >= 1.2 and < 2, core plugin `bookmarks` enabled, `.obsidian/graph.json` parses, and `.obsidian/bookmarks.json` is either absent (can be created) or has a recognized structure. Verified on **1.13.7 (Windows desktop)**; the old array format of `core-plugins.json` in 1.2-1.4 is parsed too; newer 1.x versions continue after config structure validation with a note; >= 2.0 or unrecognized abnormal structures are never auto-written.
+- **Protection while running**: Obsidian overwrites `.obsidian/bookmarks.json` with its in-memory state. So with `graph.require_obsidian_closed=true` (default), when Obsidian is detected or cannot be confirmed closed, **nothing is written**: only filter queries and manual steps are printed. Close Obsidian and rerun to auto-write.
+- **Incompatible fallback**: any unmet condition does not raise an error; it returns `status=fallback` (exit code 0) plus a reason code, pasteable native filter queries and 4 manual save steps; details and the reason code table are in `references/compatibility.md`.
+- **Read-only self check**: `python scripts/vault_update.py doctor --config <CONFIG>` prints platform, Python version, Obsidian version (when detectable), bookmark config compatibility, Obsidian process state, field roles and managed node count.
 
-## 约束冲突时怎么提示用户
+## v2 enhancement 2: per-category independent graphs (native bookmarks)
 
-脚本遇到冲突时：不写入有冲突的源（其余无冲突源仍可处理，除非传 `--abort-on-conflict`），**退出码 3**，并在报告中列出 `code / source / message / hint`。此时：
+The Obsidian core graph is a single graph engine, but core **Bookmarks** can store "graph bookmarks" (`{type:"graph", title, options}`, where `options.search` is a native search filter). This skill therefore implements:
 
-1. 原样列出每个冲突的 `source`、`code`、`message`（不要自行改写或隐瞒）。
-2. 给出对应处置建议（按 `references/conflicts.md` 的代码表）：通常是「修改源文件字段/枚举/链接」「改标识避免 stem 冲突」「人工合并受管区手改后重跑」「确认后扩展配置词表」。
-3. **不得**自动 `--accept-manual-edits`、不得自动修改配置词表、不得手工改冻结区、不得改脚本绕过校验。需用户明确同意后才能使用 `--accept-manual-edits`。
-4. 若用户多次投放同一份仍冲突的源：提醒其从 `conflicts/` 取回修改后重新投放。
+- Read the category field (`graph.category_field`, default: first `list` field with a `vocabulary`) of every node under the managed nodes directory.
+- Create one **independent graph bookmark** per category: `title = <category_prefix><category name>`, `options.search = path:"<node relative path>" OR ...` (only that category's managed nodes).
+- Clicking the bookmark opens the native graph view showing only those category nodes, with edges drawn only between visible nodes; no third-party plugin involved.
+- Categories with fewer nodes than `graph.category_min_nodes` (default 2) are skipped and listed in the report; unassigned nodes are counted in the report. Category graphs include archived nodes (category views are complete; weak mode handles performance).
+- **Native capability boundary** (tell the user honestly): core Obsidian does not provide multiple simultaneously independent graph engines or separate physics panels; a graph bookmark switches filters and display options on the same native graph view (clicking a bookmark replaces the current graph options; that is core `openBookmarkInLeaf` behavior). If the user asks for true multi-pane/plugin capability, decline to add unstable third-party plugins and explain this limitation.
 
-## 输出位置
+## v2 enhancement 3: strong / weak link modes (chosen in conversation)
 
-| 产物 | 位置（相对配置） |
+- **Strong link `strong`** (default): main bookmark `titles.strong`, `options.search=""`, i.e. the Obsidian native full graph (all nodes and edges, native rendering); modifies no node or link data.
+- **Weak link `weak`**: main bookmark `titles.weak`, keeping only "highly connected" managed nodes; the filter query is the OR list of those node paths; the native graph then automatically draws edges only between the kept nodes. Selection rules (all configurable in `graph.weak`):
+  1. Candidates = managed nodes under `<knowledge_dir>/<nodes_subdir>/`;
+  2. Exclude status field values in `graph.weak.exclude_status` (default `archived`);
+  3. Exclude confidence field values in `graph.weak.exclude_confidence` (default `low`);
+  4. Among candidate nodes, compute undirected degree over managed links (only `[[target]]` inside the managed links block, counting only links between candidates); keep degree >= `graph.weak.min_degree` (default 1);
+  5. Sort by `(-degree, id)` and keep at most `graph.weak.max_nodes` (default 200).
+- Weak mode does not modify nodes or links in the vault (no managed block changes, no wikilink deletion); it only changes the main bookmark's filter query, so switching back to strong is always possible, is rollback-able, and never produces duplicate nodes or edges.
+- If the weak candidate set is empty (for example no links or all excluded), nothing is written; the result is `status=fallback`, `reason=weak_empty` with advice to add node links or adjust `graph.weak` thresholds.
+- Mode priority: explicit `--mode` > `state.graph.mode` (last mode chosen in conversation) > `config.graph.mode` > `strong`.
+
+**Conversation -> action mapping** (when the user says these):
+
+| User says | Run |
 |---|---|
-| 节点笔记 | `<vault>/<knowledge_dir>/<nodes_subdir>/<id>.md` |
-| 索引 | `<vault>/<knowledge_dir>/<index_file>` |
-| 变更报告 | `<state_dir>/reports/<run_id>.md` |
-| 运行 manifest | `<state_dir>/manifests/<run_id>.json` |
-| 状态（幂等基线） | `<state_dir>/state.json` |
-| 备份 | `<state_dir>/backups/<run_id>/…` |
-| 采样画像 | `<state_dir>/profile.json` |
-| 已处理源 | `<inbox>/<processed_subdir>/<YYYY-MM-DD>/` |
-| 冲突源 | `<inbox>/<conflicts_subdir>/<YYYY-MM-DD>/` |
+| "use weak mode / weak mode / save some resources" | `python scripts/vault_update.py graph --config <CONFIG> --mode weak` |
+| "switch back to strong / native full graph / full mode" | `python scripts/vault_update.py graph --config <CONFIG> --mode strong` |
+| "generate/refresh graphs per category" | `python scripts/vault_update.py graph --config <CONFIG>` (reuses last mode, rebuilds category bookmarks) |
+| "show me what would change first" | `graph ... --dry-run` (writes no bookmarks/state; returns `would_write` and preset filter queries) |
+| "do not touch my Obsidian config, just give me steps" | `graph ... --force-manual` (or config `graph.write_bookmarks=false`) |
+| "check whether my Obsidian is compatible" | `doctor --config <CONFIG>` |
 
-`state_dir` 默认 `~/.vault-update/state`，必须在 Vault 之外（否则校验失败），避免污染图谱。报告路径以相对 Vault 的路径呈现。
+```bash
+# v2 graph preset commands
+python scripts/vault_update.py doctor --config <CONFIG>
+python scripts/vault_update.py graph  --config <CONFIG> --dry-run
+python scripts/vault_update.py graph  --config <CONFIG> --mode weak
+python scripts/vault_update.py graph  --config <CONFIG> --mode strong
+python scripts/vault_update.py graph  --config <CONFIG> --force-manual
+```
 
-## 向用户汇报
+Constraints and rollback for graph writes:
 
-执行完毕（或 `--dry-run`）后，用中文给用户一个简短摘要 + 关键项：
+- Only the bookmark group titled `graph.group_title` in `.obsidian/bookmarks.json` is written; only entries recorded in `state.graph.managed_titles` are added, updated or removed; **other bookmarks, other groups and other entries in the group are preserved as is**. `.obsidian/graph.json` and node notes are never modified.
+- Before writing, the original `bookmarks.json` is backed up to `<state_dir>/backups/<run_id>/.obsidian/bookmarks.json`, and a manifest (`kind:"graph"`) plus a report `<state_dir>/reports/<run_id>.md` are written; whole-vault snapshots before and after verify the write (`.obsidian/workspace*.json` counts as editor noise).
+- `rollback --run-id` works for graph runs too: it restores the original file and `state.graph` only if the current bookmarks hash still equals `after_sha256`; otherwise `ROLLBACK_BLOCKED` (exit code 3) and nothing is restored.
+- Repeating `graph` with the same input leaves bookmarks and state byte-identical (`status=unchanged`, no new manifest); switching modes removes the old mode's main bookmark while keeping category bookmarks, with no duplicates left behind.
 
-- 运行 ID、模式（正式/预演）、退出码；
-- 新建 / 更新 / 未变 / 冲突 的数量；冲突先逐条列出；
-- 每个新建/更新条目的 `id`、路径与字段/正文/链接变化摘要（取自报告）；
-- 报告文件路径；
-- 若有 inbox 源，说明其被移到 `processed/` 还是 `conflicts/`；
-- 若 `--accept-manual-edits` 被使用，明确说明覆盖了哪处手工修改。
+## Idempotence and "never overwrite unrelated content"
 
-不要复述整份报告；除非用户要求，不要粘贴完整源文件或整篇节点。
+- **Idempotent**: running the same unchanged source again leaves the node and index byte-identical (`noop`), and the report marks it as unchanged; no duplicate nodes, links or blocks are appended. Links are deduplicated by `target`, keeping only the first alias for a target.
+- **Managed boundary**: inside a node file only these areas belong to the script: managed frontmatter fields, the `<!-- vault-update:content:begin ... -->...<!-- vault-update:content:end -->` block, the `<!-- vault-update:links:begin -->...<!-- vault-update:links:end -->` block, and the whole `_index.md`. **Body text outside the blocks, unmanaged fields and every other note are left byte-for-byte untouched.**
+- **Frozen zones**: generated areas (`tools/`, usage logs and similar) are read-only; the script never writes, moves or deletes them.
+- **Manual-edit detection**: if a managed block or managed property inside the vault was edited by hand, the next update reports `MANUAL_EDIT` and **refuses to overwrite**; the user must merge and rerun, or explicitly approve `--accept-manual-edits`.
+- **Rollback**: every apply produces a manifest and backups; `rollback --run-id` checks that each current file still equals the version written last time, then restores it; files modified again refuse rollback.
 
-## 参考文档
+## How to report constraint conflicts to the user
 
-- `references/constraints.md` —— 配置字段、受管字段类型、冻结区规则、路径安全、节点/索引版式。
-- `references/conflicts.md` —— 全部冲突代码、含义、默认策略与处置建议。
-- `references/integration.md` —— 与 `obsidian-note-integrate` / `obsidian-vault-index` / `skill-usage-vault` 的边界；为什么生成区只读。
-- `references/config.md` —— 一份完整配置示例与逐字段说明（占位值）。
-- `README.md` —— 仓库说明、安装、测试、GitHub 发布注意。
+When the script hits a conflict, it does not write the conflicting source (non-conflicting sources in the same run still proceed unless `--abort-on-conflict` is given), **exits with code 3**, and lists `code / source / message / hint` in the report. In that case:
+
+1. List each conflict's `source`, `code` and `message` verbatim (do not rewrite or hide them).
+2. Give the matching remedy (from the code table in `references/conflicts.md`): usually "fix the source field/enum/link", "change the id to avoid a stem collision", "merge the hand-edited managed area and rerun", or "confirm and extend the configured vocabulary".
+3. **Never** run `--accept-manual-edits` automatically, never widen the configured vocabulary on your own, never edit frozen zones by hand, never edit the script to bypass validation. `--accept-manual-edits` requires explicit user consent.
+4. If the user drops the same conflicting source again: remind them to pick it up from `conflicts/`, fix it and drop it again.
+
+Graph preset degradation (`status=fallback`, exit code 0) is not a constraint conflict: report `reason` and `message` verbatim per `references/compatibility.md`, and give the user `manual.presets[].search` filter queries and `manual.steps`; **never** hand-edit `.obsidian/bookmarks.json` or `.obsidian/graph.json` after a fallback.
+
+## Output locations
+
+| Artifact | Location (relative to config) |
+|---|---|
+| Node note | `<vault>/<knowledge_dir>/<nodes_subdir>/<id>.md` |
+| Index | `<vault>/<knowledge_dir>/<index_file>` |
+| Change report | `<state_dir>/reports/<run_id>.md` (same name for graph runs) |
+| Run manifest | `<state_dir>/manifests/<run_id>.json` (`kind:"graph"` for graph presets) |
+| State (idempotence baseline / graph mode) | `<state_dir>/state.json` (`nodes` / `index` / `graph`) |
+| Backups | `<state_dir>/backups/<run_id>/...` (graph runs back up `.obsidian/bookmarks.json`) |
+| Sampling profile | `<state_dir>/profile.json` |
+| Processed sources | `<inbox>/<processed_subdir>/<YYYY-MM-DD>/` |
+| Conflicting sources | `<inbox>/<conflicts_subdir>/<YYYY-MM-DD>/` |
+| Graph bookmarks (v2, only after a successful auto-write) | group `graph.group_title` inside `<vault>/.obsidian/bookmarks.json` |
+
+`state_dir` defaults to `~/.vault-update/state` and must stay outside the vault (otherwise validation fails), so it never pollutes the graph. Report paths are shown relative to the vault.
+
+## Reporting to the user
+
+After the run (or a `--dry-run`), reply in the user's language with a short summary and the key items:
+
+**update**:
+
+- run ID, mode (apply / dry run), exit code;
+- counts of created / updated / unchanged / conflicting, with every conflict listed first;
+- for each created or updated item, its `id`, path and a summary of field / body / link changes (taken from the report);
+- the report file path; whether each inbox source moved to `processed/` or `conflicts/`; when `--accept-manual-edits` was used, state exactly which hand edits were overwritten.
+
+**graph (v2)**:
+
+- requested mode (strong/weak), `status` (applied / unchanged / dry-run / fallback), exit code;
+- when written: bookmark file, group, bookmark titles (mode main graph + category graphs) and node counts, run_id, report/manifest paths;
+- on fallback: reason code and message; give `manual.presets[].search` filter queries and the 4 manual steps verbatim; remind that rerunning after closing Obsidian enables auto-write;
+- weak mode: report filter stats (total -> candidates -> selected, excluded by status/confidence, dropped by degree/cap); for `weak_empty`, suggest adjusting thresholds.
+
+**doctor**: report platform, Obsidian version (or not detected), bookmark config compatibility, whether Obsidian is running, managed node count and whether auto-write is possible.
+
+Do not repeat the whole report; unless asked, do not paste full source files or whole nodes. When a filter query is long, a truncated preview is fine as long as you say the full query is in `--json` or the report.
+
+## v2 limitations and non-goals
+
+- No third-party Obsidian plugins; `.obsidian/plugins` is never modified; `.obsidian/graph.json` is never modified; Obsidian themes, hotkeys and other settings are never modified.
+- Never claim to create "multiple independent graph windows" that Obsidian does not support natively; only core Bookmarks graph bookmarks are provided.
+- Mobile (iOS/Android) does not run this script; bookmark config can sync to phones through iCloud/Obsidian Sync, but avoid editing `.obsidian` from multiple devices at once (see `references/compatibility.md`).
+
+## Reference documents
+
+- `references/constraints.md` - config fields, managed field types, frozen-zone rules, path safety, node/index layout.
+- `references/conflicts.md` - every conflict code, meaning, default policy and remedy (including graph fallback reasons).
+- `references/compatibility.md` - v2 platform/version support matrix, detection methods, fallback reasons and rollback strategy.
+- `references/graph-v2.md` - v2 native graph bookmarks, category graphs, strong/weak modes, conversation interaction and boundaries.
+- `references/integration.md` - boundaries with `obsidian-note-integrate` / `obsidian-vault-index` / usage logging; why generated areas are read-only.
+- `references/config.md` - a complete config example (including the `graph` section) with field-by-field notes (placeholder values).
+- `README.md` - repository layout, install, tests, GitHub publication notes.

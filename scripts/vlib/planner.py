@@ -1,4 +1,4 @@
-"""planner.py —— 源文件解析、约束校验、字段/正文/链接合并与计划生成。"""
+"""planner.py - source parsing, constraint validation, field/body/link merging and plan building."""
 from __future__ import annotations
 
 import datetime as _dt
@@ -22,23 +22,23 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _AUTO_DATE_RE = re.compile(r"^today(?:\+(\d+))?$")
 
 HINTS: dict[str, str] = {
-    "SOURCE_UNREADABLE": "检查文件是否存在、是否被占用以及读取权限",
-    "SOURCE_TOO_LARGE": "拆分源文件，或在配置中调高 max_source_bytes",
-    "SOURCE_ENCODING": "把源文件另存为 UTF-8 后重新投放",
-    "SOURCE_EMPTY": "源文件为空，补充内容后重试",
-    "MANAGED_MARKER_IN_SOURCE": "源文件应只含内容，删除从节点抄来的 vault-update 标记",
-    "INVALID_ID": "在 frontmatter 写合法 id（小写 ASCII kebab-case），或把文件改为 ASCII 文件名",
-    "SCHEMA_MISSING_REQUIRED": "在源 frontmatter 补齐必填字段，或在配置里为该字段设置 default",
-    "SCHEMA_INVALID_VALUE": "把值改为配置受控值（values / vocabulary / YYYY-MM-DD）；扩展词表需用户确认后改配置",
-    "STEM_COLLISION": "换一个 id，避免与 Vault 内既有笔记同名（Obsidian 短链要求全库 stem 唯一）",
-    "DUPLICATE_SOURCE_ID": "同一批里为其中一个源改 id",
-    "FROZEN_TARGET": "检查 knowledge_dir / frozen_paths 配置；不要写入生成区",
-    "MANUAL_EDIT": "人工合并受管区后再重跑；或在用户明确同意后加 --accept-manual-edits",
-    "FIELD_VALUE_CONFLICT": "首次纳管：人工确认以哪边为准后重跑",
-    "CONTENT_CONFLICT": "首次纳管且已有受管正文：人工合并后重跑，或经确认加 --accept-manual-edits",
-    "DANGLING_LINK": "修正 links 目标名（须为 Vault 现有笔记 stem 或本批节点 id），或经确认调整 link_policy",
-    "INVALID_LINK": "链接只写目标名与可选别名，不含 # 标题锚点、[] 或 | 等保留字符",
-    "ROLLBACK_BLOCKED": "该文件在本次写入后又被修改或备份缺失，回滚已拒绝；先人工核对文件再决定是否手工恢复",
+    "SOURCE_UNREADABLE": "Check that the file exists, is not locked, and is readable",
+    "SOURCE_TOO_LARGE": "Split the source file, or raise max_source_bytes in the config",
+    "SOURCE_ENCODING": "Re-save the source file as UTF-8 and drop it again",
+    "SOURCE_EMPTY": "The source file is empty; add content and retry",
+    "MANAGED_MARKER_IN_SOURCE": "A source should contain content only; remove the vault-update markers copied from a node",
+    "INVALID_ID": "Write a valid id in frontmatter (lowercase ASCII kebab-case), or rename the file to an ASCII file name",
+    "SCHEMA_MISSING_REQUIRED": "Add the required field to the source frontmatter, or set a default for it in the config",
+    "SCHEMA_INVALID_VALUE": "Use a configured value (values / vocabulary / YYYY-MM-DD); widening the vocabulary needs user confirmation and a config edit",
+    "STEM_COLLISION": "Pick another id so it does not collide with an existing note stem (Obsidian short links need vault-wide unique stems)",
+    "DUPLICATE_SOURCE_ID": "Give one of the sources in this batch a different id",
+    "FROZEN_TARGET": "Check the knowledge_dir / frozen_paths config; never write into a generated zone",
+    "MANUAL_EDIT": "Merge the managed area by hand and rerun; or add --accept-manual-edits after the user explicitly agrees",
+    "FIELD_VALUE_CONFLICT": "First-time adoption: confirm by hand which side wins, then rerun",
+    "CONTENT_CONFLICT": "First-time adoption with an existing managed body: merge by hand and rerun, or confirm and add --accept-manual-edits",
+    "DANGLING_LINK": "Fix the links target (an existing vault note stem or a node id created in this batch), or change link_policy after confirmation",
+    "INVALID_LINK": "Write only the target name and an optional alias: no # heading anchors, [], or | characters",
+    "ROLLBACK_BLOCKED": "The file was modified again after this write or the backup is missing, so rollback was refused; inspect the file before restoring by hand",
 }
 
 
@@ -73,7 +73,7 @@ def conflict(source: str, code: str, message: str, hint: str | None = None,
     return item
 
 
-# ---------------------------------------------------------------- 源文件加载
+# ---------------------------------------------------------------- source loading
 
 
 def slugify(name: str) -> str:
@@ -86,11 +86,11 @@ def slugify(name: str) -> str:
 def decode_source(raw: bytes, cfg: dict[str, Any]) -> str:
     limit = int(cfg.get("max_source_bytes", 1048576))
     if len(raw) > limit:
-        raise SourceError("SOURCE_TOO_LARGE", f"源文件大小 {len(raw)} 字节超过上限 {limit}")
+        raise SourceError("SOURCE_TOO_LARGE", f"Source size {len(raw)} bytes exceeds the limit of {limit}")
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise SourceError("SOURCE_ENCODING", "源文件不是合法 UTF-8 编码") from exc
+        raise SourceError("SOURCE_ENCODING", "Source file is not valid UTF-8") from exc
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -99,10 +99,10 @@ def load_source(path: Path, cfg: dict[str, Any], from_inbox: bool = False) -> So
     try:
         raw = path.read_bytes()
     except OSError as exc:
-        raise SourceError("SOURCE_UNREADABLE", f"无法读取源文件: {exc}") from exc
+        raise SourceError("SOURCE_UNREADABLE", f"Cannot read source file: {exc}") from exc
     text = decode_source(raw, cfg)
     if not text.strip():
-        raise SourceError("SOURCE_EMPTY", "源文件为空")
+        raise SourceError("SOURCE_EMPTY", "Source file is empty")
 
     fm_text, body = fmmod.split_document(text)
     fm_map = fmmod.to_map(fm_text) if fm_text is not None else {}
@@ -124,12 +124,12 @@ def load_source(path: Path, cfg: dict[str, Any], from_inbox: bool = False) -> So
     id_raw = str(id_raw).strip() if id_raw is not None else ""
     if id_raw:
         if not ID_RE.match(id_raw) or len(id_raw) > MAX_ID_LEN:
-            raise SourceError("INVALID_ID", f"标识不合法（需小写 ASCII slug，≤{MAX_ID_LEN} 字符）: {id_raw!r}")
+            raise SourceError("INVALID_ID", f"Invalid id (needs lowercase ASCII slug, <= {MAX_ID_LEN} chars): {id_raw!r}")
         doc_id = id_raw
     else:
         doc_id = slugify(path.stem)
         if not doc_id:
-            raise SourceError("INVALID_ID", "未提供标识且文件名无法规范化为 ASCII slug；请在 frontmatter 提供 id 或改用 ASCII 文件名")
+            raise SourceError("INVALID_ID", "No id provided and the file name cannot be normalized to an ASCII slug; provide id in frontmatter or rename the file")
 
     fields: dict[str, Any] = {}
     for defn in cfg["managed_fields"]:
@@ -141,8 +141,9 @@ def load_source(path: Path, cfg: dict[str, Any], from_inbox: bool = False) -> So
                 fields[fn] = title
         elif fn in fm_map:
             fields[fn] = fm_map[fn]
-        # 注意：default 只在新建节点或既有节点缺失该字段时生效，不在此处注入，
-        # 否则源的 default 会覆盖既有节点的合法值。
+        # Note: default only applies when creating a node or when an existing node lacks
+        # the field; it is not injected here, otherwise a source default would overwrite
+        # the valid value of an existing node.
 
     links: list[Any] | None = None
     link_field = cfg.get("link_field", "links")
@@ -155,13 +156,13 @@ def load_source(path: Path, cfg: dict[str, Any], from_inbox: bool = False) -> So
         links = [str(x) for x in raw_links if x is not None and str(x).strip() != ""]
 
     if "<!-- vault-update:" in body:
-        raise SourceError("MANAGED_MARKER_IN_SOURCE", "源文件正文包含 vault-update 受管标记")
+        raise SourceError("MANAGED_MARKER_IN_SOURCE", "Source body contains vault-update managed markers")
     return SourceDoc(path=path, name=name, from_inbox=from_inbox, raw_text=text,
                      sha256=sha256_text(text), id=doc_id, title=title, fields=fields,
                      links=links, body=body.strip("\n"))
 
 
-# ---------------------------------------------------------------- 字段规范化/校验
+# ---------------------------------------------------------------- field normalization / validation
 
 
 def _canon(v: Any) -> Any:
@@ -195,7 +196,7 @@ def _normalize_value(defn: dict[str, Any], raw: Any) -> Any:
                 out.append(x)
         return out
     if isinstance(raw, (list, tuple, dict)):
-        raise ValueError("该字段期望单个值")
+        raise ValueError("field expects a single value")
     s = str(raw).strip()
     return s if s != "" else None
 
@@ -215,7 +216,7 @@ def _validate_fields(cfg: dict[str, Any], raw_fields: dict[str, Any], source: st
             val = _normalize_value(defn, raw)
         except ValueError as exc:
             invalid.add(name)
-            conflicts.append(conflict(source, "SCHEMA_INVALID_VALUE", f"字段 {name} 类型不符: {exc}",
+            conflicts.append(conflict(source, "SCHEMA_INVALID_VALUE", f"Field {name} has the wrong type: {exc}",
                                       HINTS["SCHEMA_INVALID_VALUE"], source_path))
             continue
         if val is not None:
@@ -223,7 +224,7 @@ def _validate_fields(cfg: dict[str, Any], raw_fields: dict[str, Any], source: st
             if t == "enum" and val not in defn["values"]:
                 invalid.add(name)
                 conflicts.append(conflict(source, "SCHEMA_INVALID_VALUE",
-                                          f"字段 {name} 的值 {val!r} 不在受控值内: {', '.join(defn['values'])}",
+                                          f"Field {name} value {val!r} is not in the allowed values: {', '.join(defn['values'])}",
                                           HINTS["SCHEMA_INVALID_VALUE"], source_path))
                 continue
             if t == "list":
@@ -233,13 +234,13 @@ def _validate_fields(cfg: dict[str, Any], raw_fields: dict[str, Any], source: st
                     if bad:
                         invalid.add(name)
                         conflicts.append(conflict(source, "SCHEMA_INVALID_VALUE",
-                                                  f"字段 {name} 的项不在受控词表内: {', '.join(bad)}",
+                                                  f"Field {name} items are not in the vocabulary: {', '.join(bad)}",
                                                   HINTS["SCHEMA_INVALID_VALUE"], source_path))
                         continue
             if t == "date" and not _DATE_RE.match(val):
                 invalid.add(name)
                 conflicts.append(conflict(source, "SCHEMA_INVALID_VALUE",
-                                          f"字段 {name} 不是 YYYY-MM-DD 日期: {val!r}",
+                                          f"Field {name} is not a YYYY-MM-DD date: {val!r}",
                                           HINTS["SCHEMA_INVALID_VALUE"], source_path))
                 continue
         norm[name] = val
@@ -279,7 +280,7 @@ def _managed_digest(text: str, cfg: dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-# ---------------------------------------------------------------- 链接处理
+# ---------------------------------------------------------------- link handling
 
 
 def _parse_link_item(item: Any) -> tuple[str, str]:
@@ -333,30 +334,30 @@ def _normalize_incoming_links(raw_links: list[Any], doc_id: str, allowed_targets
         if not target:
             continue
         if any(ch in target for ch in "[]|#\n\r") or target.startswith("!"):
-            conflicts.append(conflict(source, "INVALID_LINK", f"链接目标含非法字符: {item!r}",
+            conflicts.append(conflict(source, "INVALID_LINK", f"Link target contains illegal characters: {item!r}",
                                       HINTS["INVALID_LINK"], source_path))
             continue
         if target == doc_id:
-            warnings.append(f"忽略指向自身的链接: {item!r}")
+            warnings.append(f"self-link ignored: {item!r}")
             continue
         known = target in allowed_targets
         if not known and policy == "conflict":
             conflicts.append(conflict(source, "DANGLING_LINK",
-                                      f"链接目标不在 Vault 现有笔记或本批节点中: {target!r}",
+                                      f"Link target is neither an existing vault note nor a node in this batch: {target!r}",
                                       HINTS["DANGLING_LINK"], source_path))
             continue
         if not known and policy == "drop":
-            warnings.append(f"悬空链接已丢弃: {target!r}")
+            warnings.append(f"dangling link dropped: {target!r}")
             continue
         if target in seen:
-            warnings.append(f"重复链接已去重: {target!r}")
+            warnings.append(f"duplicate link removed: {target!r}")
             continue
         seen.add(target)
         links.append((target, label))
     return links, conflicts, warnings
 
 
-# ---------------------------------------------------------------- 节点行与索引
+# ---------------------------------------------------------------- node rows and index
 
 
 def _fmt(v: Any) -> str:
@@ -414,7 +415,7 @@ def _render_node(fields: dict[str, Any], title: str, body: str, links: list[tupl
     return text
 
 
-# ---------------------------------------------------------------- 计划主体
+# ---------------------------------------------------------------- plan body
 
 
 def build_plan(docs: list[SourceDoc], early_conflicts: list[dict[str, Any]], profile: dict[str, Any],
@@ -428,7 +429,7 @@ def build_plan(docs: list[SourceDoc], early_conflicts: list[dict[str, Any]], pro
         spath = str(doc.path)
         c: list[dict[str, Any]] = []
         if doc.id in seen_ids:
-            c.append(conflict(doc.name, "DUPLICATE_SOURCE_ID", f"同一批中已存在相同 id: {doc.id}",
+            c.append(conflict(doc.name, "DUPLICATE_SOURCE_ID", f"Duplicate id in the same batch: {doc.id}",
                               HINTS["DUPLICATE_SOURCE_ID"], spath))
         else:
             seen_ids[doc.id] = doc.name
@@ -444,16 +445,16 @@ def build_plan(docs: list[SourceDoc], early_conflicts: list[dict[str, Any]], pro
             if check_val is None and defn.get("default") is not None:
                 check_val = _normalize_value(defn, defn["default"])
             if check_val in (None, "", []):
-                c.append(conflict(doc.name, "SCHEMA_MISSING_REQUIRED", f"缺少必填字段: {name}",
+                c.append(conflict(doc.name, "SCHEMA_MISSING_REQUIRED", f"Missing required field: {name}",
                                   HINTS["SCHEMA_MISSING_REQUIRED"], spath))
         target_rel = f"{paths['nodes_rel']}/{doc.id}.md"
         if target_rel in profile.get("frozen_files", []):
-            c.append(conflict(doc.name, "FROZEN_TARGET", f"目标路径位于冻结区: {target_rel}",
+            c.append(conflict(doc.name, "FROZEN_TARGET", f"Target path lies in a frozen zone: {target_rel}",
                               HINTS["FROZEN_TARGET"], spath))
         others = [p for p in profile["stems"].get(doc.id, []) if p != target_rel]
         if others:
             c.append(conflict(doc.name, "STEM_COLLISION",
-                              f"id {doc.id!r} 与既有笔记同名: {', '.join(others[:3])}",
+                              f"id {doc.id!r} collides with an existing note stem: {', '.join(others[:3])}",
                               HINTS["STEM_COLLISION"], spath))
         pre.append({"doc": doc, "norm": norm, "conflicts": c, "target_rel": target_rel})
 
@@ -525,7 +526,7 @@ def _plan_doc(doc: SourceDoc, incoming: dict[str, Any], target_rel: str, allowed
         for defn in cfg["managed_fields"]:
             if defn.get("required") and final.get(defn["name"]) in (None, "", []):
                 conflicts.append(conflict(doc.name, "SCHEMA_MISSING_REQUIRED",
-                                          f"缺少必填字段: {defn['name']}",
+                                          f"Missing required field: {defn['name']}",
                                           HINTS["SCHEMA_MISSING_REQUIRED"], spath))
         if conflicts:
             return {"conflicts": conflicts, "action": None, "row": None}
@@ -543,7 +544,7 @@ def _plan_doc(doc: SourceDoc, incoming: dict[str, Any], target_rel: str, allowed
             },
         }
 
-    # ---- 既有节点：先检测受管区手工修改 ----
+    # ---- existing node: first detect hand edits inside the managed area ----
     existing_text = target.read_text(encoding="utf-8-sig", errors="replace")
     existing_text = existing_text.replace("\r\n", "\n").replace("\r", "\n")
     fm_text, existing_body = fmmod.split_document(existing_text)
@@ -561,7 +562,7 @@ def _plan_doc(doc: SourceDoc, incoming: dict[str, Any], target_rel: str, allowed
     if st and st.get("managed_sha256") and not accept:
         if _managed_digest(existing_text, cfg) != st.get("managed_sha256"):
             conflicts.append(conflict(doc.name, "MANUAL_EDIT",
-                                      "节点受管区块或受管字段在 Vault 内被手工修改，拒绝覆盖（确认后可加 --accept-manual-edits）",
+                                      "The managed block or managed fields of this node were edited by hand inside the vault; refusing to overwrite (add --accept-manual-edits after explicit confirmation)",
                                       HINTS["MANUAL_EDIT"], spath))
             return {"conflicts": conflicts, "action": None, "row": None}
 
@@ -597,16 +598,16 @@ def _plan_doc(doc: SourceDoc, incoming: dict[str, Any], target_rel: str, allowed
             old = existing_norm.get(name)
             if inc is not None and old is not None and not _same(inc, old):
                 conflicts.append(conflict(doc.name, "FIELD_VALUE_CONFLICT",
-                                          f"首次纳管：字段 {name} 现有值 {old!r} 与源 {inc!r} 不一致，拒绝覆盖",
+                                          f"First-time adoption: existing value {old!r} of field {name} differs from the source value {inc!r}; refusing to overwrite",
                                           HINTS["FIELD_VALUE_CONFLICT"], spath))
         if content_info is not None and content_info["inner"] != doc.body:
             conflicts.append(conflict(doc.name, "CONTENT_CONFLICT",
-                                      "首次纳管：既有受管正文与源正文不一致，拒绝覆盖",
+                                      "First-time adoption: the existing managed body differs from the source body; refusing to overwrite",
                                       HINTS["CONTENT_CONFLICT"], spath))
     for defn in cfg["managed_fields"]:
         if defn.get("required") and final.get(defn["name"]) in (None, "", []):
             conflicts.append(conflict(doc.name, "SCHEMA_MISSING_REQUIRED",
-                                      f"合并后仍缺少必填字段: {defn['name']}",
+                                      f"Required field still missing after merge: {defn['name']}",
                                       HINTS["SCHEMA_MISSING_REQUIRED"], spath))
     if conflicts:
         return {"conflicts": conflicts, "action": None, "row": None}
@@ -653,7 +654,7 @@ def _plan_doc(doc: SourceDoc, incoming: dict[str, Any], target_rel: str, allowed
             },
         }
 
-    # 有变化：刷新自动日期字段
+    # Something changed: refresh auto date fields
     for defn in cfg["managed_fields"]:
         auto = defn.get("auto")
         if not auto or auto == "id":
@@ -702,7 +703,7 @@ def _plan_doc(doc: SourceDoc, incoming: dict[str, Any], target_rel: str, allowed
     }
 
 
-# ---------------------------------------------------------------- 索引
+# ---------------------------------------------------------------- index
 
 
 def build_index(plan: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any]) -> dict[str, Any]:

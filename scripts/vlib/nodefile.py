@@ -1,4 +1,4 @@
-"""nodefile.py —— 节点文档的受管区块（content / links）定位与替换。"""
+"""nodefile.py - locate and replace the managed blocks (content / links) of a node document."""
 from __future__ import annotations
 
 import re
@@ -21,7 +21,7 @@ def _spec(kind: str) -> tuple[re.Pattern[str], str]:
 
 
 def find_block(text: str, kind: str) -> dict | None:
-    """返回 {start, end, inner, sha}（start/end 为行号，闭区间），未找到返回 None。"""
+    """Return {start, end, inner, sha} (start/end are inclusive line numbers), or None when absent."""
     begin_re, end_line = _spec(kind)
     lines = text.split("\n")
     start: int | None = None
@@ -53,7 +53,7 @@ def _block_lines(kind: str, inner: str, sha: str | None) -> list[str]:
 
 
 def upsert_block(text: str, kind: str, inner: str, sha: str | None = None) -> str:
-    """替换已有受管区块，或追加到文档末尾。区块外内容保持不变。"""
+    """Replace an existing managed block, or append it at the end of the document. Text outside blocks is untouched."""
     block = _block_lines(kind, inner, sha)
     info = find_block(text, kind)
     if info is not None:

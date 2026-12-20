@@ -1,6 +1,7 @@
-"""config.py —— 配置默认值、加载、校验与路径解析。"""
+"""config.py - configuration defaults, loading, validation and path resolution."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -9,15 +10,41 @@ from typing import Any
 
 
 class ConfigError(ValueError):
-    """配置或路径校验失败（CLI 退出码 1）。"""
+    """Configuration or path validation failure (CLI exit code 1)."""
 
 
 FIELD_TYPES = ("string", "enum", "list", "date")
 _AUTO_DATE_RE = re.compile(r"^today(?:\+(\d+))?$")
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
+# Added in v2: native graph presets (graph bookmarks of the core Bookmarks plugin).
+# Old configs without this key fall back to the defaults below, and update/rollback
+# behavior is unchanged; only an explicit graph subcommand reads or writes bookmarks config.
+DEFAULT_GRAPH_CONFIG: dict[str, Any] = {
+    "mode": "strong",                # initial mode; runtime choice is stored in state.graph.mode
+    "category_field": None,          # category field (defaults to first list field with vocabulary)
+    "status_field": None,            # status field (auto-detected from status / legacy alias)
+    "confidence_field": None,        # confidence field (auto-detected from confidence / legacy alias)
+    "group_title": "Vault Update Graphs",
+    "category_graphs": True,
+    "category_min_nodes": 2,
+    "write_bookmarks": True,         # when False, only print filter queries and manual steps
+    "require_obsidian_closed": True, # when True, never write config while Obsidian runs or is unknown
+    "titles": {
+        "strong": "Knowledge Graph - Strong",
+        "weak": "Knowledge Graph - Weak",
+        "category_prefix": "Category Graph - ",
+    },
+    "weak": {
+        "exclude_status": ["archived"],
+        "exclude_confidence": ["low"],
+        "min_degree": 1,
+        "max_nodes": 200,
+    },
+}
+
 DEFAULT_CONFIG: dict[str, Any] = {
-    "schema_version": 1,
+    "schema_version": 2,
     "nodes_subdir": "nodes",
     "index_file": "_index.md",
     "inbox_dir": "vault-update-inbox",
@@ -25,7 +52,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "conflicts_subdir": "conflicts",
     "index_links": [],
     "frozen_paths": [],
-    "frozen_markers": ["auto-generated", "改内容请改生成脚本", "请勿手改"],
+    # The two non-ASCII entries are legacy default markers, kept as Unicode escapes so
+    # old Chinese generated zones are still detected as frozen.
+    "frozen_markers": ["auto-generated", "\u6539\u5185\u5bb9\u8bf7\u6539\u751f\u6210\u811a\u672c", "\u8bf7\u52ff\u624b\u6539"],
     "frozen_ratio": 0.5,
     "ignore_dirs": [".obsidian", ".git", ".trash", "node_modules"],
     "maintenance_field": "maintenance",
@@ -86,23 +115,33 @@ def load_config(path: str | None = None) -> dict[str, Any]:
     cfg_path = resolve_config_path(path)
     if not cfg_path.is_file():
         raise ConfigError(
-            f"配置文件不存在: {cfg_path}。请先把 config/config.example.json 复制为 {cfg_path} 并填写本机路径。"
+            f"Config file does not exist: {cfg_path}. Copy config/config.example.json to {cfg_path} first and fill in your local paths."
         )
     try:
         raw = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
     except Exception as exc:  # noqa: BLE001
-        raise ConfigError(f"配置文件不是合法 JSON: {cfg_path} ({exc})") from exc
+        raise ConfigError(f"Config file is not valid JSON: {cfg_path} ({exc})") from exc
     if not isinstance(raw, dict):
-        raise ConfigError("配置文件根节点必须是 JSON 对象")
+        raise ConfigError("The config file root must be a JSON object")
     cfg: dict[str, Any] = dict(DEFAULT_CONFIG)
     cfg.update(raw)
     lp = dict(DEFAULT_CONFIG["link_policy"])
     if isinstance(raw.get("link_policy"), dict):
         lp.update(raw["link_policy"])
     cfg["link_policy"] = lp
+    graph = copy.deepcopy(DEFAULT_GRAPH_CONFIG)
+    if isinstance(raw.get("graph"), dict):
+        for k, v in raw["graph"].items():
+            if k == "weak" and isinstance(v, dict):
+                graph["weak"].update(v)
+            elif k == "titles" and isinstance(v, dict):
+                graph["titles"].update(v)
+            else:
+                graph[k] = v
+    cfg["graph"] = graph
     errors = validate_config(cfg)
     if errors:
-        raise ConfigError("配置校验失败:\n- " + "\n- ".join(errors))
+        raise ConfigError("Config validation failed:\n- " + "\n- ".join(errors))
     cfg["_config_path"] = str(cfg_path.resolve())
     return cfg
 
@@ -111,71 +150,115 @@ def validate_config(cfg: dict[str, Any]) -> list[str]:
     errs: list[str] = []
     for key in ("vault_path", "knowledge_dir", "id_field", "title_field"):
         if not cfg.get(key) or not str(cfg.get(key)).strip():
-            errs.append(f"缺少必填配置项: {key}")
+            errs.append(f"Missing required config key: {key}")
     if cfg.get("knowledge_dir") and not _is_safe_rel(cfg["knowledge_dir"]):
-        errs.append("knowledge_dir 必须是 Vault 内的安全相对路径（不能为绝对路径、不能含 ..）")
+        errs.append("knowledge_dir must be a safe relative path inside the vault (no absolute path, no ..)")
     for key in ("nodes_subdir", "processed_subdir", "conflicts_subdir"):
         if not _is_safe_rel(cfg.get(key)):
-            errs.append(f"{key} 必须是安全相对路径: {cfg.get(key)!r}")
+            errs.append(f"{key} must be a safe relative path: {cfg.get(key)!r}")
     index_file = cfg.get("index_file")
     if not isinstance(index_file, str) or not index_file.strip() or "/" in index_file or "\\" in index_file:
-        errs.append("index_file 只能是文件名（不含目录分隔符）")
+        errs.append("index_file must be a file name without directory separators")
     try:
         ratio = float(cfg.get("frozen_ratio"))
         if not 0.0 <= ratio <= 1.0:
-            errs.append("frozen_ratio 必须在 0 到 1 之间")
+            errs.append("frozen_ratio must be between 0 and 1")
     except (TypeError, ValueError):
-        errs.append("frozen_ratio 必须是数字")
+        errs.append("frozen_ratio must be a number")
     try:
         limit = int(cfg.get("max_source_bytes"))
         if limit <= 0:
-            errs.append("max_source_bytes 必须大于 0")
+            errs.append("max_source_bytes must be greater than 0")
     except (TypeError, ValueError):
-        errs.append("max_source_bytes 必须是整数")
+        errs.append("max_source_bytes must be an integer")
     lp = cfg.get("link_policy") or {}
     if not isinstance(lp, dict) or lp.get("dangling", "conflict") not in ("conflict", "drop", "allow"):
-        errs.append("link_policy.dangling 只能是 conflict / drop / allow")
+        errs.append("link_policy.dangling must be conflict / drop / allow")
     for key in ("frozen_paths", "frozen_markers", "ignore_dirs", "index_links", "index_columns"):
         if not isinstance(cfg.get(key), list):
-            errs.append(f"{key} 必须是数组")
+            errs.append(f"{key} must be an array")
     fields = cfg.get("managed_fields")
     names: list[str] = []
     if not isinstance(fields, list) or not fields:
-        errs.append("managed_fields 必须是非空数组")
+        errs.append("managed_fields must be a non-empty array")
     else:
         for i, f in enumerate(fields):
             if not isinstance(f, dict):
-                errs.append(f"managed_fields[{i}] 必须是对象")
+                errs.append(f"managed_fields[{i}] must be an object")
                 continue
             nm = f.get("name")
             if not isinstance(nm, str) or not nm.strip():
-                errs.append(f"managed_fields[{i}] 缺少 name")
+                errs.append(f"managed_fields[{i}] is missing name")
                 continue
             if nm in names:
-                errs.append(f"managed_fields 字段名重复: {nm}")
+                errs.append(f"Duplicate managed_fields name: {nm}")
             names.append(nm)
             t = f.get("type")
             if t not in FIELD_TYPES:
-                errs.append(f"字段 {nm} 的 type 非法: {t!r}")
+                errs.append(f"Field {nm} has an invalid type: {t!r}")
             if t == "enum":
                 vals = f.get("values")
                 if not isinstance(vals, list) or not vals or not all(isinstance(v, str) and v.strip() for v in vals):
-                    errs.append(f"enum 字段 {nm} 需要非空字符串数组 values")
+                    errs.append(f"enum field {nm} needs a non-empty string array values")
             if t == "list" and "vocabulary" in f and not isinstance(f.get("vocabulary"), list):
-                errs.append(f"list 字段 {nm} 的 vocabulary 必须是数组")
+                errs.append(f"list field {nm} vocabulary must be an array")
             auto = f.get("auto")
             if auto is not None and auto != "id" and not (isinstance(auto, str) and _AUTO_DATE_RE.match(auto)):
-                errs.append(f"字段 {nm} 的 auto 非法: {auto!r}（仅 id / today / today+N）")
+                errs.append(f"Field {nm} has an invalid auto value: {auto!r} (only id / today / today+N)")
             if "required" in f and not isinstance(f["required"], bool):
-                errs.append(f"字段 {nm} 的 required 必须是布尔值")
+                errs.append(f"Field {nm} required must be a boolean")
     if names:
         if cfg.get("id_field") not in names:
-            errs.append("id_field 必须出现在 managed_fields 中")
+            errs.append("id_field must appear in managed_fields")
         if cfg.get("title_field") not in names:
-            errs.append("title_field 必须出现在 managed_fields 中")
+            errs.append("title_field must appear in managed_fields")
         for col in cfg.get("index_columns") or []:
             if col not in names:
-                errs.append(f"index_columns 引用了未定义字段: {col}")
+                errs.append(f"index_columns references an unknown field: {col}")
+    # ---- v2: graph config (optional; validated when present) ----
+    g = cfg.get("graph")
+    if g is not None:
+        if not isinstance(g, dict):
+            errs.append("graph must be an object")
+        else:
+            if g.get("mode") not in ("strong", "weak"):
+                errs.append("graph.mode must be strong or weak")
+            for key in ("category_field", "status_field", "confidence_field"):
+                v = g.get(key)
+                if v is not None and (not isinstance(v, str) or not v.strip()):
+                    errs.append(f"graph.{key} must be a field name string or null")
+                elif isinstance(v, str) and v not in names:
+                    errs.append(f"graph.{key} references an unknown field: {v}")
+            gt = g.get("group_title")
+            if not isinstance(gt, str) or not gt.strip():
+                errs.append("graph.group_title must be a non-empty string")
+            for key in ("category_graphs", "write_bookmarks", "require_obsidian_closed"):
+                if not isinstance(g.get(key), bool):
+                    errs.append(f"graph.{key} must be a boolean")
+            cm = g.get("category_min_nodes")
+            if isinstance(cm, bool) or not isinstance(cm, int) or cm < 1:
+                errs.append("graph.category_min_nodes must be an integer >= 1")
+            titles = g.get("titles")
+            if not isinstance(titles, dict):
+                errs.append("graph.titles must be an object")
+            else:
+                for key in ("strong", "weak", "category_prefix"):
+                    if not isinstance(titles.get(key), str) or not titles[key].strip():
+                        errs.append(f"graph.titles.{key} must be a non-empty string")
+                if isinstance(titles.get("strong"), str) and titles.get("strong") == titles.get("weak"):
+                    errs.append("graph.titles.strong and graph.titles.weak must differ")
+            weak = g.get("weak")
+            if not isinstance(weak, dict):
+                errs.append("graph.weak must be an object")
+            else:
+                for key in ("exclude_status", "exclude_confidence"):
+                    vals = weak.get(key)
+                    if not isinstance(vals, list) or not all(isinstance(x, str) for x in vals):
+                        errs.append(f"graph.weak.{key} must be an array of strings")
+                for key, lo in (("min_degree", 0), ("max_nodes", 1)):
+                    val = weak.get(key)
+                    if isinstance(val, bool) or not isinstance(val, int) or val < lo:
+                        errs.append(f"graph.weak.{key} must be an integer >= {lo}")
     return errs
 
 
@@ -190,19 +273,19 @@ def _is_within(path: Path, root: Path) -> bool:
 def resolve_paths(cfg: dict[str, Any]) -> dict[str, Any]:
     vault = Path(os.path.expandvars(os.path.expanduser(str(cfg["vault_path"])))).resolve()
     if not vault.is_dir():
-        raise ConfigError(f"vault_path 不存在或不是目录: {vault}")
+        raise ConfigError(f"vault_path does not exist or is not a directory: {vault}")
     know_rel = _norm_rel(str(cfg["knowledge_dir"]))
     if know_rel in ("", "."):
-        raise ConfigError("knowledge_dir 不能是 Vault 根目录")
+        raise ConfigError("knowledge_dir cannot be the vault root")
     know_dir = vault / know_rel
     if not _is_within(know_dir, vault) or know_dir.resolve() == vault:
-        raise ConfigError("knowledge_dir 解析后必须位于 Vault 内且不能等于 Vault 根")
+        raise ConfigError("knowledge_dir must resolve inside the vault and must not equal the vault root")
     for fr in cfg.get("frozen_paths") or []:
         frp = _norm_rel(str(fr)).strip("/")
         if not frp:
             continue
         if know_rel == frp or know_rel.startswith(frp + "/") or frp.startswith(know_rel + "/"):
-            raise ConfigError(f"knowledge_dir 与 frozen_paths 重叠: {know_rel} vs {frp}")
+            raise ConfigError(f"knowledge_dir overlaps frozen_paths: {know_rel} vs {frp}")
 
     inbox_raw = Path(os.path.expandvars(os.path.expanduser(str(cfg["inbox_dir"]))))
     inbox = inbox_raw if inbox_raw.is_absolute() else (vault / inbox_raw)
@@ -211,10 +294,10 @@ def resolve_paths(cfg: dict[str, Any]) -> dict[str, Any]:
     if _is_within(inbox, vault):
         inbox_rel = inbox.resolve().relative_to(vault).as_posix()
         if inbox_rel in ("", "."):
-            raise ConfigError("inbox_dir 不能是 Vault 根目录")
+            raise ConfigError("inbox_dir cannot be the vault root")
     state_dir = Path(os.path.expandvars(os.path.expanduser(str(cfg.get("state_dir") or "~/.vault-update/state")))).resolve()
     if _is_within(state_dir, vault):
-        raise ConfigError("state_dir 必须位于 Vault 之外，避免污染知识图谱")
+        raise ConfigError("state_dir must live outside the vault so it never pollutes the knowledge graph")
 
     return {
         "vault": vault,

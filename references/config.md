@@ -1,12 +1,14 @@
-# 配置参考（config）
+# Configuration reference (config)
 
-本机配置路径默认 `~/.vault-update/config.json`，可由 `--config <path>` 或环境变量 `VAULT_UPDATE_CONFIG` 覆盖。仓库只提供占位模板 `config/config.example.json`；**不要提交含真实路径的配置**。
+The default local config path is `~/.vault-update/config.json`, overridable with `--config <path>` or the `VAULT_UPDATE_CONFIG` environment variable. The repository only ships the placeholder template `config/config.example.json`; **never commit a config containing real paths**.
 
-## 完整示例（占位）
+Old configs (`schema_version: 1`, no `graph` key) still work directly: the default `graph` section is filled in on load, `update` / `rollback` behave as in v1, and only an explicit `graph` call touches graph bookmarks.
+
+## Full example (placeholders)
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "vault_path": "/path/to/your/vault",
   "knowledge_dir": "knowledge",
   "nodes_subdir": "nodes",
@@ -40,60 +42,106 @@
   "entry_points_heading": "Entry points",
   "index_title": "Knowledge Index",
   "max_source_bytes": 1048576,
-  "state_dir": "~/.vault-update/state"
+  "state_dir": "~/.vault-update/state",
+  "graph": {
+    "mode": "strong",
+    "category_field": "domains",
+    "status_field": "status",
+    "confidence_field": "confidence",
+    "group_title": "Vault Update Graphs",
+    "category_graphs": true,
+    "category_min_nodes": 2,
+    "write_bookmarks": true,
+    "require_obsidian_closed": true,
+    "titles": {
+      "strong": "Knowledge Graph - Strong",
+      "weak": "Knowledge Graph - Weak",
+      "category_prefix": "Category Graph - "
+    },
+    "weak": {
+      "exclude_status": ["archived"],
+      "exclude_confidence": ["low"],
+      "min_degree": 1,
+      "max_nodes": 200
+    }
+  }
 }
 ```
 
-## 字段说明
+## Field notes
 
-| 键 | 必填 | 默认 | 说明 |
+| Key | Required | Default | Notes |
 |---|---|---|---|
-| `vault_path` | 是 | — | 目标 Vault 绝对路径；支持 `~` 展开 |
-| `knowledge_dir` | 是 | — | 本工具写入区（相对 Vault）；不得落在 `frozen_paths`、不得为根 |
-| `nodes_subdir` | 否 | `nodes` | 节点存放子目录（相对 `knowledge_dir`） |
-| `index_file` | 否 | `_index.md` | 索引文件名（不含路径分隔符） |
-| `inbox_dir` | 否 | `inbox` | 投放目录；相对路径时相对 Vault，也可写绝对路径；位于 Vault 内时不参与采样与校验 |
-| `processed_subdir` | 否 | `processed` | 成功源归档子目录（相对 `inbox_dir`） |
-| `conflicts_subdir` | 否 | `conflicts` | 冲突源归档子目录（相对 `inbox_dir`） |
-| `index_links` | 否 | `[]` | 索引顶部「入口」链接目标（必须是现有 stem 或本批节点 id） |
-| `frozen_paths` | 否 | `[]` | 冻结的目录/文件（相对 Vault，POSIX 前缀匹配） |
-| `frozen_markers` | 否 | `["auto-generated", "改内容请改生成脚本", "请勿手改"]` | `maintenance_field` 值中包含任一词即视为冻结 |
-| `frozen_ratio` | 否 | `0.5` | 目录内直接冻结文件占比 ≥ 该值时整目录视为冻结 |
-| `ignore_dirs` | 否 | `[".obsidian", ".git", ".trash", "node_modules"]` | 采样/快照忽略的目录名 |
-| `maintenance_field` | 否 | `maintenance` | 生成区标记字段名（可按你的 Vault 改为中文键） |
-| `id_field` | 是 | — | 节点标识字段名（必须在 `managed_fields` 中） |
-| `title_field` | 是 | — | 标题字段名（必须在 `managed_fields` 中） |
-| `link_field` | 否 | `links` | 源 frontmatter 中关联链接列表的键名 |
-| `link_policy.dangling` | 否 | `"conflict"` | 悬空链接策略：`conflict` / `drop` / `allow` |
-| `managed_fields` | 是 | — | 受管字段定义数组，见下 |
-| `index_columns` | 否 | `[]` | 索引表格额外显示的字段名（来自 `managed_fields`） |
-| `links_heading` | 否 | `Links` | 节点链接区块内的标题 |
-| `entry_points_heading` | 否 | `Entry points` | 索引「入口」小节标题 |
-| `index_title` | 否 | `Knowledge Index` | 索引 H1 标题 |
-| `max_source_bytes` | 否 | `1048576` | 单个源文件字节上限 |
-| `state_dir` | 否 | `~/.vault-update/state` | 状态/报告/备份目录，必须在 Vault 之外 |
+| `schema_version` | no | `2` | Config version; both `1` (v1 old config) and `2` load |
+| `vault_path` | yes | - | Absolute path of the target vault; `~` expansion supported |
+| `knowledge_dir` | yes | - | Write area of this tool (relative to the vault); must not fall inside `frozen_paths`, must not be the root |
+| `nodes_subdir` | no | `nodes` | Node subdirectory (relative to `knowledge_dir`) |
+| `index_file` | no | `_index.md` | Index file name (no path separators) |
+| `inbox_dir` | no | `inbox` | Drop directory; relative paths resolve against the vault, absolute paths are allowed; when inside the vault it takes no part in sampling or validation |
+| `processed_subdir` | no | `processed` | Archive subdirectory for successful sources (relative to `inbox_dir`) |
+| `conflicts_subdir` | no | `conflicts` | Archive subdirectory for conflicting sources (relative to `inbox_dir`) |
+| `index_links` | no | `[]` | "Entry point" link targets at the top of the index (must be existing stems or node ids in this batch) |
+| `frozen_paths` | no | `[]` | Frozen directories/files (relative to the vault, POSIX prefix match) |
+| `frozen_markers` | no | `["auto-generated", <legacy Chinese markers as Unicode escapes>]` | Any of these words inside the `maintenance_field` value marks the file frozen |
+| `frozen_ratio` | no | `0.5` | When the share of directly frozen files in a directory is >= this value the whole directory is frozen |
+| `ignore_dirs` | no | `[".obsidian", ".git", ".trash", "node_modules"]` | Directory names ignored by sampling/snapshots |
+| `maintenance_field` | no | `maintenance` | Field name carrying the generated-area marker (may be any key matching your vault) |
+| `id_field` | yes | - | Node identifier field name (must be in `managed_fields`) |
+| `title_field` | yes | - | Title field name (must be in `managed_fields`) |
+| `link_field` | no | `links` | Key of the link list in source frontmatter |
+| `link_policy.dangling` | no | `"conflict"` | Dangling-link policy: `conflict` / `drop` / `allow` |
+| `managed_fields` | yes | - | Array of managed field definitions, see below |
+| `index_columns` | no | `[]` | Extra columns shown in the index table (names from `managed_fields`) |
+| `links_heading` | no | `Links` | Heading inside the node links block |
+| `entry_points_heading` | no | `Entry points` | Heading of the index "entry points" section |
+| `index_title` | no | `Knowledge Index` | Index H1 title |
+| `max_source_bytes` | no | `1048576` | Size limit per source file in bytes |
+| `state_dir` | no | `~/.vault-update/state` | State/report/backup directory; must be outside the vault |
+| `graph` | no | see below | v2 native graph preset config; omitted = defaults, only used by `graph` |
 
-## `managed_fields` 元素
+## `graph` fields (v2)
 
-| 键 | 说明 |
+| Key | Default | Notes |
+|---|---|---|
+| `mode` | `"strong"` | Initial mode: `strong` (native full graph) / `weak` (highly connected subset); runtime choice is written to `state.graph.mode`; priority `--mode` > state > config |
+| `category_field` | `null` | Category field name (in `managed_fields`); `null` = first `list` field with a `vocabulary` |
+| `status_field` | `null` | Status field name; `null` auto-detects `status` and a legacy non-ASCII alias; when still unresolved, weak mode applies no status exclusion |
+| `confidence_field` | `null` | Confidence field name; `null` auto-detects `confidence` and a legacy non-ASCII alias |
+| `group_title` | `"Vault Update Graphs"` | Bookmark group name in `.obsidian/bookmarks.json`; non-empty string |
+| `category_graphs` | `true` | Whether to generate category graph bookmarks |
+| `category_min_nodes` | `2` | Minimum nodes per category (>= 1); smaller categories are skipped and listed in the report |
+| `write_bookmarks` | `true` | `false`: always print filter queries and manual steps only, never write `.obsidian/bookmarks.json` |
+| `require_obsidian_closed` | `true` | `true`: when Obsidian is running or its state cannot be confirmed, do not write config (degrade to manual steps) |
+| `titles.strong` | `"Knowledge Graph - Strong"` | Strong-mode main bookmark title (non-empty, must differ from weak) |
+| `titles.weak` | `"Knowledge Graph - Weak"` | Weak-mode main bookmark title (non-empty) |
+| `titles.category_prefix` | `"Category Graph - "` | Category bookmark title prefix (non-empty) |
+| `weak.exclude_status` | `["archived"]` | Status values excluded from weak mode (use the values of your own enum vocabulary) |
+| `weak.exclude_confidence` | `["low"]` | Confidence values excluded from weak mode (use the values of your own enum vocabulary) |
+| `weak.min_degree` | `1` | Minimum undirected degree among candidate nodes (>= 0; 0 allows isolated nodes) |
+| `weak.max_nodes` | `200` | Maximum nodes kept in weak mode (>= 1; sorted by degree descending, id ascending) |
+
+> If your vault uses non-English field names, write those exact keys into `id_field`, `title_field`, `managed_fields[].name`, `link_field` and the `graph` role fields, and put the matching non-English enum values into `graph.weak.exclude_status` / `exclude_confidence`. Parsing and writing are fully config-driven; field names are not hard-coded, except that the auto-detection of `status_field` / `confidence_field` also recognizes the two legacy non-ASCII aliases (kept as Unicode escapes in the code).
+
+## `managed_fields` elements
+
+| Key | Notes |
 |---|---|
-| `name` | 字段名（YAML 键）；全表唯一 |
+| `name` | Field name (YAML key); unique within the array |
 | `type` | `string` / `enum` / `list` / `date` |
-| `required` | 布尔；`true` 时合并后为空即冲突 |
-| `values` | `enum` 必填：允许值数组 |
-| `vocabulary` | `list` 可选：每一项必须在词表内 |
-| `default` | 可选：节点缺失该字段时使用 |
-| `auto` | 可选：`id`（等于节点 id）/ `today` / `today+N`（N 为整数天）；自动字段不要求源提供 |
+| `required` | Boolean; when `true`, empty after merge is a conflict |
+| `values` | Required for `enum`: array of allowed values |
+| `vocabulary` | Optional for `list`: every item must be inside the vocabulary |
+| `default` | Optional: used when a node lacks the field |
+| `auto` | Optional: `id` (equals the node id) / `today` / `today+N` (N integer days); auto fields need no source value |
 
-> 若你的 Vault 使用中文字段（例如 `标题` / `标识` / `类型` / `领域` / `状态`），把 `id_field`、`title_field`、`managed_fields[].name` 与 `link_field` 改成对应键即可；解析与写入完全由配置驱动，代码不硬编码字段名。
+## Config validation failures
 
-## 配置校验失败条件
-
-- 缺少 `vault_path` / `knowledge_dir` / `id_field` / `title_field` / `managed_fields`；
-- `knowledge_dir` 非安全相对路径、等于 Vault 根、或与 `frozen_paths` 重叠；
-- `index_file` 含目录分隔符；
-- `managed_fields` 为空、重复字段名、`type` 非法、`enum` 缺 `values`、`auto` 非法、`index_columns` 引用未定义字段；
-- `id_field` / `title_field` 不在 `managed_fields` 中；
-- `frozen_ratio` 不在 `[0, 1]`，`max_source_bytes` ≤ 0；
-- `state_dir` 位于 Vault 内；
-- `vault_path` 不存在或不是目录。
+- Missing `vault_path` / `knowledge_dir` / `id_field` / `title_field` / `managed_fields`;
+- `knowledge_dir` is not a safe relative path, equals the vault root, or overlaps `frozen_paths`;
+- `index_file` contains directory separators;
+- `managed_fields` is empty, has duplicate names, an invalid `type`, an `enum` without `values`, an invalid `auto`, or `index_columns` references an undefined field;
+- `id_field` / `title_field` not in `managed_fields`;
+- `frozen_ratio` outside `[0, 1]`, `max_source_bytes` <= 0;
+- `state_dir` inside the vault;
+- `vault_path` does not exist or is not a directory;
+- **v2 `graph`**: `mode` not `strong`/`weak`; `category_field`/`status_field`/`confidence_field` not a field name string or referencing an undefined field; `group_title` or `titles.*` empty; `titles.strong == titles.weak`; `category_graphs`/`write_bookmarks`/`require_obsidian_closed` not boolean; `category_min_nodes < 1`; `weak.exclude_status`/`weak.exclude_confidence` not string arrays; `weak.min_degree < 0` or `weak.max_nodes < 1` (booleans rejected).

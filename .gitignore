@@ -1,4 +1,4 @@
-# 本机配置与运行时状态（含真实路径，绝不入库）
+# Local config and runtime state (contain real paths; never commit)
 config/config.json
 .vault-update/
 state/
@@ -11,12 +11,12 @@ __pycache__/
 .venv/
 venv/
 
-# 编辑器与系统
+# Editors and OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# 日志
+# Logs
 *.log

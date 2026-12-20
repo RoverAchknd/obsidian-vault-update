@@ -1,10 +1,9 @@
-"""writer.py —— 计划落盘、备份、状态、manifest、报告与回滚。"""
+"""writer.py - plan application, backups, state, manifests, reports and rollback."""
 from __future__ import annotations
 
 import datetime as _dt
 import json
 import os
-import secrets
 import shutil
 import tempfile
 from pathlib import Path
@@ -15,7 +14,7 @@ from . import vault as vaultmod
 
 
 class RunError(Exception):
-    """运行期错误（CLI 退出码 1）。"""
+    """Runtime error (CLI exit code 1)."""
 
 
 def now_iso() -> str:
@@ -23,8 +22,8 @@ def now_iso() -> str:
 
 
 def new_run_id() -> str:
-    """按时间可排序、文件系统安全的运行 ID。"""
-    return _dt.datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + secrets.token_hex(3)
+    """Time-sortable, filesystem-safe run id."""
+    return _dt.datetime.now().strftime("%Y%m%dT%H%M%S") + "-" + os.urandom(3).hex()
 
 
 def _json_bytes(obj: Any) -> bytes:
@@ -32,7 +31,7 @@ def _json_bytes(obj: Any) -> bytes:
 
 
 def atomic_write(path: Path, data: bytes) -> None:
-    """同目录临时文件 + os.replace 原子替换；替换已有文件时尽量保留其权限位。"""
+    """Atomic replace via a same-directory temp file and os.replace; keeps permission bits when replacing."""
     path.parent.mkdir(parents=True, exist_ok=True)
     mode: int | None = None
     if path.exists():
@@ -73,7 +72,7 @@ def _read_text(path: Path) -> str | None:
 
 
 def _is_workspace_noise(rel: str) -> bool:
-    """编辑器自身写入的 workspace*.json 视为噪音，不计入计划外变化。"""
+    """workspace*.json files written by the editor itself count as noise, not as unexpected changes."""
     return rel.startswith(".obsidian/workspace") and rel.endswith(".json") and "/" not in rel[len(".obsidian/"):]
 
 
@@ -84,9 +83,9 @@ def load_state(paths: dict[str, Any]) -> dict[str, Any]:
     try:
         obj = json.loads(p.read_text(encoding="utf-8-sig"))
     except Exception as exc:  # noqa: BLE001
-        raise RunError(f"state.json 无法解析: {p} ({exc})") from exc
+        raise RunError(f"state.json cannot be parsed: {p} ({exc})") from exc
     if not isinstance(obj, dict) or not isinstance(obj.get("nodes", {}), dict):
-        raise RunError(f"state.json 结构非法（nodes 应为对象）: {p}")
+        raise RunError(f"state.json has an invalid structure (nodes must be an object): {p}")
     obj.setdefault("schema_version", 1)
     obj.setdefault("nodes", {})
     return obj
@@ -114,7 +113,7 @@ def _move_file(src: Path, dest_dir: Path, run_id: str) -> Path:
 
 
 def bootstrap(cfg: dict[str, Any], paths: dict[str, Any]) -> dict[str, Any]:
-    """只读采样 Vault，把 profile.json 与 config.suggested.json 写入 state 目录。"""
+    """Sample the vault read-only and write profile.json and config.suggested.json into the state dir."""
     profile = vaultmod.build_profile(paths["vault"], cfg, paths)
     state_dir: Path = paths["state_dir"]
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -142,7 +141,7 @@ def bootstrap(cfg: dict[str, Any], paths: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------- 计划落地
+# ---------------------------------------------------------------- plan application
 
 
 def apply_update(plan: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any], docs: list[Any],
@@ -177,7 +176,7 @@ def apply_update(plan: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any
     if not dry_run and not abort:
         before = vaultmod.snapshot(vault_root, cfg, exclude)
 
-        # 1) 先备份到 state 目录（Vault 外），备份失败则一个文件都不写
+        # 1) Back up to the state dir (outside the vault) first; if a backup fails, nothing is written
         for rel in planned_sorted:
             target = _target_path(vault_root, rel)
             data = planned[rel].encode("utf-8")
@@ -196,7 +195,7 @@ def apply_update(plan: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any
                 "after_sha256": vaultmod.sha256_bytes(data), "backup": backup_rel,
             })
 
-        # 2) 写入（失败时紧急回退已写文件）
+        # 2) Write (roll back already written files on failure)
         done: list[dict[str, Any]] = []
         try:
             for meta in files_meta:
@@ -216,9 +215,9 @@ def apply_update(plan: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any
                         tried.unlink()
                 except OSError:
                     pass
-            raise RunError(f"写入 Vault 失败，已尝试回退本次已写文件: {exc}") from exc
+            raise RunError(f"Writing to the vault failed; already written files were rolled back: {exc}") from exc
 
-        # 3) 落盘后快照差分（移动 inbox 之前，inbox 本身也排除在快照外）
+        # 3) Post-write snapshot diff (before moving inbox files; the inbox itself is excluded from snapshots)
         after = vaultmod.snapshot(vault_root, cfg, exclude)
         actual = sorted(r for r in (set(before) | set(after)) if before.get(r) != after.get(r))
         noise = [r for r in actual if _is_workspace_noise(r)]
@@ -227,7 +226,7 @@ def apply_update(plan: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any
         changed_files = [r for r in non_noise if r in planned_set]
         unexpected = [r for r in non_noise if r not in planned_set]
 
-        # 4) 更新 state（记录回滚前的旧条目）
+        # 4) Update state (recording the previous entries for rollback)
         nodes_state = state.setdefault("nodes", {})
         act_by_rel: dict[str, dict[str, Any]] = {}
         for act in plan["actions"]:
@@ -242,7 +241,7 @@ def apply_update(plan: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any
             if kind in ("create", "update") and rel in planned:
                 to_record[rel] = (planned[rel], str(act.get("source_sha256") or ""))
             elif kind == "noop" and rel not in nodes_state:
-                # 首次纳管但内容一致：补记基线，便于之后检测手改
+                # First-time adoption with identical content: record the baseline so later hand edits are detected
                 existing_text = _read_text(_target_path(vault_root, rel))
                 if existing_text is not None:
                     to_record[rel] = (existing_text, str(act.get("source_sha256") or ""))
@@ -266,7 +265,7 @@ def apply_update(plan: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any
         state["last_run_id"] = run_id
         save_state(paths, state)
 
-        # 5) inbox 源归档：成功 → processed/<today>/，冲突 → conflicts/<today>/
+        # 5) Archive inbox sources: success -> processed/<today>/, conflict -> conflicts/<today>/
         conflict_paths: set[str] = {str(c.get("source_path")) for c in plan.get("conflicts", []) if c.get("source_path")}
         inbox_paths: list[Path] = [d.path for d in docs if getattr(d, "from_inbox", False)]
         for p in extra_inbox_paths or []:
@@ -290,7 +289,7 @@ def apply_update(plan: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any
     actions_ser = [{k: v for k, v in act.items() if k != "text"} for act in plan["actions"]]
     counts = {k: int(plan["counts"].get(k, 0)) for k in ("create", "update", "noop", "blocked")}
     if abort:
-        # 整批中止：没有任何源被写入，计划中的动作一律记为 blocked
+        # Whole batch aborted: no source was written, every planned action counts as blocked
         counts = {"create": 0, "update": 0, "noop": 0, "blocked": len(plan["actions"])}
     result: dict[str, Any] = {
         "run_id": run_id,
@@ -360,190 +359,190 @@ def exit_code_for(result: dict[str, Any]) -> int:
     return 0
 
 
-# ---------------------------------------------------------------- 报告渲染
+# ---------------------------------------------------------------- report rendering
 
 
 def _fmt_val(v: Any) -> str:
     if v is None:
-        return "∅"
+        return "(none)"
     if isinstance(v, (list, tuple)):
         return "[" + ", ".join(str(x) for x in v) + "]"
     return str(v)
 
 
 def _short_sha(s: Any) -> str:
-    return str(s)[:12] if s else "∅"
+    return str(s)[:12] if s else "(none)"
 
 
 def _action_lines(act: dict[str, Any], dry: bool, aborted: bool = False) -> list[str]:
     kind = act.get("kind")
     aid = act.get("id") or "?"
-    path = act.get("path") or "—"
-    src = act.get("source") or "—"
+    path = act.get("path") or "-"
+    src = act.get("source") or "-"
     out: list[str] = []
-    prefix = "将" if dry else ""
+    prefix = "would " if dry else ""
     if aborted and kind in ("create", "update", "noop"):
-        out.append(f"- **未写入（整批中止）** `{aid}` → `{path}`（源：`{src}`，原计划：{kind}）")
+        out.append(f"- **not written (batch aborted)** `{aid}` -> `{path}` (source: `{src}`, planned: {kind})")
         for w in act.get("warnings") or []:
-            out.append(f"  - 提示：{w}")
+            out.append(f"  - note: {w}")
         return out
     if kind == "create":
-        out.append(f"- **{prefix}新建** `{aid}` → `{path}`（源：`{src}`）")
+        out.append(f"- **{prefix}create** `{aid}` -> `{path}` (source: `{src}`)")
         ch = act.get("changes") or {}
         nf = ch.get("new_fields") or {}
         if nf:
-            out.append("  - 字段：" + "、".join(f"`{k}={_fmt_val(v)}`" for k, v in nf.items()))
+            out.append("  - fields: " + ", ".join(f"`{k}={_fmt_val(v)}`" for k, v in nf.items()))
         lk = ch.get("links") or []
-        out.append("  - 链接：" + ("、".join(f"`[[{t}]]`" for t in lk) if lk else "无"))
+        out.append("  - links: " + (", ".join(f"`[[{t}]]`" for t in lk) if lk else "none"))
     elif kind == "update":
-        out.append(f"- **{prefix}更新** `{aid}` → `{path}`（源：`{src}`）")
+        out.append(f"- **{prefix}update** `{aid}` -> `{path}` (source: `{src}`)")
         ch = act.get("changes") or {}
         for name, d in (ch.get("fields") or {}).items():
-            out.append(f"  - 字段 `{name}`：`{_fmt_val(d.get('from'))}` → `{_fmt_val(d.get('to'))}`")
+            out.append(f"  - field `{name}`: `{_fmt_val(d.get('from'))}` -> `{_fmt_val(d.get('to'))}`")
         if ch.get("body"):
             b = ch["body"]
-            out.append(f"  - 正文区块：source-sha256 `{_short_sha(b.get('from_source_sha'))}` → `{_short_sha(b.get('to_source_sha'))}`")
+            out.append(f"  - body block: source-sha256 `{_short_sha(b.get('from_source_sha'))}` -> `{_short_sha(b.get('to_source_sha'))}`")
         if ch.get("links"):
             lk = ch["links"]
-            added = "、".join(f"`{t}`" for t in lk.get("added") or []) or "无"
-            removed = "、".join(f"`{t}`" for t in lk.get("removed") or []) or "无"
-            out.append(f"  - 链接：新增 {added}；移除 {removed}")
+            added = ", ".join(f"`{t}`" for t in lk.get("added") or []) or "none"
+            removed = ", ".join(f"`{t}`" for t in lk.get("removed") or []) or "none"
+            out.append(f"  - links: added {added}; removed {removed}")
     elif kind == "noop":
-        out.append(f"- **未变（noop）** `{aid}` → `{path}`（源：`{src}`）")
+        out.append(f"- **unchanged (noop)** `{aid}` -> `{path}` (source: `{src}`)")
     else:
-        out.append(f"- **未写入（blocked）** `{aid}`（源：`{src}`）")
+        out.append(f"- **not written (blocked)** `{aid}` (source: `{src}`)")
     for w in act.get("warnings") or []:
-        out.append(f"  - 提示：{w}")
+        out.append(f"  - note: {w}")
     return out
 
 
 def render_report(result: dict[str, Any], cfg: dict[str, Any], paths: dict[str, Any]) -> str:
     dry = result["mode"] == "dry-run"
-    lines: list[str] = [f"# Vault 更新报告 `{result['run_id']}`", ""]
-    lines.append(f"- 模式：{'预演（--dry-run，未写入 Vault、未移动源文件）' if dry else '正式写入'}")
-    lines.append(f"- 运行时间：{result['created_at']}")
-    lines.append(f"- 运行日期（today）：{result['today']}")
-    lines.append(f"- 写入区：`{result['knowledge_dir']}`（相对 Vault）")
-    lines.append(f"- 整体中止（--abort-on-conflict）：{'是' if result['aborted'] else '否'}")
+    lines: list[str] = [f"# Vault Update Report `{result['run_id']}`", ""]
+    lines.append(f"- Mode: {'dry run (--dry-run, nothing written, sources not moved)' if dry else 'apply'}")
+    lines.append(f"- Started at: {result['created_at']}")
+    lines.append(f"- Run date (today): {result['today']}")
+    lines.append(f"- Write area: `{result['knowledge_dir']}` (relative to the vault)")
+    lines.append(f"- Whole batch aborted (--abort-on-conflict): {'yes' if result['aborted'] else 'no'}")
     if result.get("accept_manual_edits"):
-        lines.append("- 已使用 `--accept-manual-edits`（用户确认）：被手改的受管区以源为准覆盖")
+        lines.append("- `--accept-manual-edits` was used (user confirmed): hand-edited managed areas were overwritten from the source")
     lines.append("")
     c = result["counts"]
-    lines += ["## 结果总览", "", "| 项 | 数量 |", "|---|---|"]
-    lines.append(f"| 新建 | {c.get('create', 0)} |")
-    lines.append(f"| 更新 | {c.get('update', 0)} |")
-    lines.append(f"| 未变（noop） | {c.get('noop', 0)} |")
-    lines.append(f"| 冲突（blocked） | {c.get('blocked', 0)} |")
+    lines += ["## Summary", "", "| Item | Count |", "|---|---|"]
+    lines.append(f"| Created | {c.get('create', 0)} |")
+    lines.append(f"| Updated | {c.get('update', 0)} |")
+    lines.append(f"| Unchanged (noop) | {c.get('noop', 0)} |")
+    lines.append(f"| Blocked (conflicts) | {c.get('blocked', 0)} |")
     idx = result["index"]
     if dry:
-        idx_text = "将写入" if idx.get("write") else "未变"
+        idx_text = "would write" if idx.get("write") else "unchanged"
     elif result["aborted"]:
-        idx_text = "未写入（整批中止）"
+        idx_text = "not written (batch aborted)"
     else:
-        idx_text = "已写入" if idx.get("written") else "未变"
-    lines.append(f"| 索引 `{idx.get('path')}` | {idx_text} |")
+        idx_text = "written" if idx.get("written") else "unchanged"
+    lines.append(f"| Index `{idx.get('path')}` | {idx_text} |")
     if not dry:
-        lines.append(f"| 实际改动文件 | {len(result.get('changed_files') or [])} |")
-        lines.append(f"| 计划外变化 | {len(result.get('unexpected_changes') or [])} |")
-        lines.append(f"| 编辑器噪音（workspace*.json） | {len(result.get('workspace_noise') or [])} |")
+        lines.append(f"| Actual changed files | {len(result.get('changed_files') or [])} |")
+        lines.append(f"| Unexpected changes | {len(result.get('unexpected_changes') or [])} |")
+        lines.append(f"| Editor noise (workspace*.json) | {len(result.get('workspace_noise') or [])} |")
     else:
-        lines.append(f"| 计划写入文件 | {len(result.get('planned_files') or [])} |")
+        lines.append(f"| Planned writes | {len(result.get('planned_files') or [])} |")
     lines.append("")
 
     conflicts = result.get("conflicts") or []
-    lines += ["## 约束冲突", ""]
+    lines += ["## Constraint conflicts", ""]
     if conflicts:
         for item in conflicts:
-            lines.append(f"- **{item.get('code')}** · 源 `{item.get('source')}`")
-            lines.append(f"  - 说明：{item.get('message')}")
+            lines.append(f"- **{item.get('code')}** - source `{item.get('source')}`")
+            lines.append(f"  - message: {item.get('message')}")
             if item.get("hint"):
-                lines.append(f"  - 建议：{item['hint']}")
+                lines.append(f"  - hint: {item['hint']}")
         if result["aborted"]:
             lines.append("")
-            lines.append("> 本次使用 `--abort-on-conflict`：存在冲突，整批未写入、源文件未移动。")
+            lines.append("> `--abort-on-conflict` was used: because conflicts exist, nothing was written and no source was moved.")
     else:
-        lines.append("无")
+        lines.append("None")
     lines.append("")
 
-    lines += ["## 变更明细", ""]
+    lines += ["## Change details", ""]
     actions = result.get("actions") or []
     if actions:
         for act in actions:
             lines.extend(_action_lines(act, dry, bool(result.get("aborted"))))
     else:
-        lines.append("本次没有源文件。")
+        lines.append("No source files in this run.")
     lines.append("")
 
     if dry and result.get("planned_files"):
-        lines += ["## 计划写入文件", ""]
+        lines += ["## Planned writes", ""]
         for rel in result["planned_files"]:
             lines.append(f"- `{rel}`")
         lines.append("")
 
     if not dry:
-        lines += ["## 快照校验", ""]
-        lines.append(f"- 计划写入文件：{len(result.get('planned_files') or [])}")
-        lines.append(f"- 实际改动文件：{len(result.get('changed_files') or [])}")
+        lines += ["## Snapshot verification", ""]
+        lines.append(f"- Planned writes: {len(result.get('planned_files') or [])}")
+        lines.append(f"- Actual changed files: {len(result.get('changed_files') or [])}")
         if result.get("changed_files"):
             for rel in result["changed_files"]:
                 lines.append(f"  - `{rel}`")
         if result.get("unexpected_changes"):
-            lines.append("- **计划外变化（需排查：可能有其他程序同时改了 Vault）**：")
+            lines.append("- **Unexpected changes (investigate: another program may have touched the vault at the same time)**:")
             for rel in result["unexpected_changes"]:
                 lines.append(f"  - `{rel}`")
         else:
-            lines.append("- 计划外变化：无")
+            lines.append("- Unexpected changes: none")
         if result.get("workspace_noise"):
-            lines.append("- 编辑器噪音（不计违规）：" + "、".join(f"`{r}`" for r in result["workspace_noise"]))
+            lines.append("- Editor noise (not a violation): " + ", ".join(f"`{r}`" for r in result["workspace_noise"]))
         lines.append("")
 
         inbox = result.get("inbox") or []
-        lines += ["## 投放区归档", ""]
+        lines += ["## Inbox archive", ""]
         if inbox:
             for m in inbox:
-                label = "成功（processed）" if m.get("outcome") == "processed" else "冲突（conflicts）"
-                lines.append(f"- `{m.get('name')}` → {label}：`{m.get('dest')}`")
+                label = "success (processed)" if m.get("outcome") == "processed" else "conflict (conflicts)"
+                lines.append(f"- `{m.get('name')}` -> {label}: `{m.get('dest')}`")
         else:
-            lines.append("本次没有移动投放区文件。")
+            lines.append("No inbox files were moved in this run.")
         lines.append("")
 
-    lines += ["## 产物位置", ""]
-    lines.append(f"- 报告：`{result.get('report_path')}`")
-    lines.append(f"- manifest：`{result.get('manifest_path') or '（预演不生成）'}`")
+    lines += ["## Artifacts", ""]
+    lines.append(f"- Report: `{result.get('report_path')}`")
+    lines.append(f"- Manifest: `{result.get('manifest_path') or '(not produced for a dry run)'}`")
     if result.get("backups_dir"):
-        lines.append(f"- 备份目录：`{result['backups_dir']}`")
-    lines.append(f"- 退出码：{result.get('exit_code', 0)}")
+        lines.append(f"- Backup directory: `{result['backups_dir']}`")
+    lines.append(f"- Exit code: {result.get('exit_code', 0)}")
     lines.append("")
     return "\n".join(lines)
 
 
 def render_rollback_report(res: dict[str, Any], paths: dict[str, Any]) -> str:
     ok = bool(res.get("ok"))
-    lines = [f"# 回滚报告 `{res['run_id']}`", ""]
-    lines.append(f"- 时间：{res['created_at']}")
-    lines.append(f"- 结果：{'回滚完成' if ok else '被拒绝（存在不安全条件，未恢复任何文件）'}")
-    lines.append(f"- 状态文件已恢复：{'是' if res.get('state_restored') else '否'}")
+    lines = [f"# Rollback Report `{res['run_id']}`", ""]
+    lines.append(f"- Time: {res['created_at']}")
+    lines.append(f"- Result: {'rollback complete' if ok else 'refused (unsafe condition; no file restored)'}")
+    lines.append(f"- State restored: {'yes' if res.get('state_restored') else 'no'}")
     lines.append("")
     if res.get("restored"):
-        lines += ["## 已恢复文件", ""]
-        label = {"restore": "从备份还原", "delete": "删除新建文件", "absent": "新建文件已不存在"}
+        lines += ["## Restored files", ""]
+        label = {"restore": "restored from backup", "delete": "new file deleted", "absent": "new file already absent"}
         for item in res["restored"]:
-            lines.append(f"- `{item['path']}` —— {label.get(item['action'], item['action'])}")
+            lines.append(f"- `{item['path']}` - {label.get(item['action'], item['action'])}")
         lines.append("")
     if res.get("blocked"):
-        lines += ["## 被拒绝的文件", ""]
+        lines += ["## Refused files", ""]
         for item in res["blocked"]:
-            lines.append(f"- **{item.get('code')}** `{item.get('path')}`：{item.get('message')}")
+            lines.append(f"- **{item.get('code')}** `{item.get('path')}`: {item.get('message')}")
             if item.get("hint"):
-                lines.append(f"  - 建议：{item['hint']}")
+                lines.append(f"  - hint: {item['hint']}")
         lines.append("")
-    lines.append(f"- 报告：`{res.get('report_path')}`")
-    lines.append(f"- 退出码：{res.get('exit_code', 0)}")
+    lines.append(f"- Report: `{res.get('report_path')}`")
+    lines.append(f"- Exit code: {res.get('exit_code', 0)}")
     lines.append("")
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------- 回滚
+# ---------------------------------------------------------------- rollback
 
 
 def rollback(run_id: str, cfg: dict[str, Any], paths: dict[str, Any]) -> dict[str, Any]:
@@ -551,17 +550,17 @@ def rollback(run_id: str, cfg: dict[str, Any], paths: dict[str, Any]) -> dict[st
     vault_root: Path = paths["vault"]
     mp = state_dir / "manifests" / f"{run_id}.json"
     if not mp.is_file():
-        raise RunError(f"找不到 manifest：{mp}")
+        raise RunError(f"Manifest not found: {mp}")
     try:
         manifest = json.loads(mp.read_text(encoding="utf-8-sig"))
     except Exception as exc:  # noqa: BLE001
-        raise RunError(f"manifest 无法解析：{mp} ({exc})") from exc
+        raise RunError(f"Manifest cannot be parsed: {mp} ({exc})") from exc
     if manifest.get("mode") != "apply":
-        raise RunError("只有正式写入（apply）的运行可以回滚")
+        raise RunError("Only apply runs can be rolled back")
     if manifest.get("rolled_back"):
-        raise RunError(f"运行 {run_id} 已经回滚过（{manifest['rolled_back'].get('at')}）")
+        raise RunError(f"Run {run_id} was already rolled back ({manifest['rolled_back'].get('at')})")
     if manifest.get("aborted"):
-        raise RunError(f"运行 {run_id} 当时已整体中止，没有可回滚的写入")
+        raise RunError(f"Run {run_id} was aborted as a whole; there is nothing to roll back")
 
     files = manifest.get("files") or []
     blocked: list[dict[str, Any]] = []
@@ -576,32 +575,32 @@ def rollback(run_id: str, cfg: dict[str, Any], paths: dict[str, Any]) -> dict[st
             cur_sha = vaultmod.sha256_bytes(target.read_bytes()) if exists else None
         except OSError as exc:
             blocked.append({"path": rel, "code": "ROLLBACK_BLOCKED",
-                            "message": f"无法读取当前文件: {exc}", "hint": hint})
+                            "message": f"Cannot read the current file: {exc}", "hint": hint})
             continue
         if f.get("existed"):
             if not exists or cur_sha != f.get("after_sha256"):
                 blocked.append({"path": rel, "code": "ROLLBACK_BLOCKED",
-                                "message": "当前文件与上次写入版本不一致或已不存在，拒绝还原", "hint": hint})
+                                "message": "The current file no longer matches the version written last time, or is missing; refusing to restore", "hint": hint})
                 continue
             backup_rel = f.get("backup")
             bp = state_dir.joinpath(*backup_rel.split("/")) if backup_rel else None
             if bp is None or not bp.is_file():
                 blocked.append({"path": rel, "code": "ROLLBACK_BLOCKED",
-                                "message": "备份文件缺失，拒绝还原", "hint": hint})
+                                "message": "Backup file is missing; refusing to restore", "hint": hint})
                 continue
             try:
                 backup_data = bp.read_bytes()
             except OSError as exc:
                 blocked.append({"path": rel, "code": "ROLLBACK_BLOCKED",
-                                "message": f"备份无法读取: {exc}", "hint": hint})
+                                "message": f"Backup cannot be read: {exc}", "hint": hint})
                 continue
             if vaultmod.sha256_bytes(backup_data) != f.get("before_sha256"):
                 blocked.append({"path": rel, "code": "ROLLBACK_BLOCKED",
-                                "message": "备份内容与记录哈希不符，拒绝还原", "hint": hint})
+                                "message": "Backup content does not match the recorded hash; refusing to restore", "hint": hint})
         else:
             if exists and cur_sha != f.get("after_sha256"):
                 blocked.append({"path": rel, "code": "ROLLBACK_BLOCKED",
-                                "message": "新建文件已被修改，拒绝删除", "hint": hint})
+                                "message": "The new file was modified after the run; refusing to delete it", "hint": hint})
 
     res: dict[str, Any] = {
         "run_id": run_id, "created_at": now_iso(), "ok": not blocked,
@@ -636,6 +635,12 @@ def rollback(run_id: str, cfg: dict[str, Any], paths: dict[str, Any]) -> dict[st
                 state.pop("index", None)
             else:
                 state["index"] = prev["index"]
+        # v2: a graph preset run also restores state.graph (bookmark mode and managed titles baseline)
+        if "graph" in prev:
+            if prev["graph"] is None:
+                state.pop("graph", None)
+            else:
+                state["graph"] = prev["graph"]
         state["updated_at"] = now_iso()
         save_state(paths, state)
         res["state_restored"] = True

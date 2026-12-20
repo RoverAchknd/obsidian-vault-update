@@ -1,4 +1,4 @@
-"""vault.py —— Vault 采样画像、冻结区识别与全库哈希快照。"""
+"""vault.py - vault sampling profile, frozen-zone detection and whole-vault hash snapshot."""
 from __future__ import annotations
 
 import hashlib
@@ -49,7 +49,7 @@ def _is_dot(name: str) -> bool:
 
 
 def build_profile(vault: Path, cfg: dict[str, Any], paths: dict[str, Any]) -> dict[str, Any]:
-    """扫描 Vault（只读）生成画像：文件清单、stem 索引、frontmatter 键、冻结区。"""
+    """Scan the vault (read-only) and build a profile: file inventory, stem index, frontmatter keys, frozen zones."""
     ignore = set(cfg.get("ignore_dirs") or [])
     inbox_rel = paths.get("inbox_rel")
     frozen_paths = [p for p in (_norm_prefix(x) for x in (cfg.get("frozen_paths") or [])) if p]
@@ -131,7 +131,7 @@ def build_profile(vault: Path, cfg: dict[str, Any], paths: dict[str, Any]) -> di
 
 
 def snapshot(vault: Path, cfg: dict[str, Any], exclude_prefixes: list[str] | None = None) -> dict[str, str]:
-    """全库文件哈希快照（含 .obsidian；排除 .git、ignore_dirs 与 exclude_prefixes）。"""
+    """Whole-vault file hash snapshot (includes .obsidian; excludes .git, ignore_dirs and exclude_prefixes)."""
     ignore = set(cfg.get("ignore_dirs") or [])
     keep_dot = {".obsidian"}
     skip = {".git"}

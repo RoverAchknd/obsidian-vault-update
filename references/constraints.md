@@ -1,48 +1,48 @@
-# 约束与版式（constraints）
+# Constraints and layout (constraints)
 
-本文件说明 `obsidian-vault-update` 读取哪些约束、写入哪些区域、如何判定幂等与安全。
+This document explains which constraints `obsidian-vault-update` reads, which areas it writes, and how idempotence and safety are decided.
 
-## 1. 配置与路径安全
+## 1. Config and path safety
 
-- 配置默认路径：`~/.vault-update/config.json`（`--config` 或 `VAULT_UPDATE_CONFIG` 可覆盖）。
-- `vault_path` 必须是**已存在的绝对目录**（支持 `~` 与 `$VAR` 展开）。
-- `knowledge_dir`、`nodes_subdir`、`index_file`、`processed_subdir`、`conflicts_subdir` 必须是**安全的相对路径**：不得为绝对路径、不得含 `..`、不得含盘符。
-- `knowledge_dir` 不得等于 Vault 根，且不得与 `frozen_paths` 有前缀重叠（否则配置校验失败，退出码 1）。
-- `state_dir` 必须在 Vault **之外**（位于 Vault 内会导致状态文件被 Obsidian 索引、并破坏「实际变化 ⊆ 计划变化」校验），否则配置校验失败。
-- `index_file` 只能是文件名，不含目录分隔符。
-- `id_field`、`title_field` 必须出现在 `managed_fields` 中；`index_columns` 只能引用 `managed_fields` 中的字段。
+- Default config path: `~/.vault-update/config.json` (override with `--config` or `VAULT_UPDATE_CONFIG`).
+- `vault_path` must be an **existing absolute directory** (`~` and `$VAR` expansion supported).
+- `knowledge_dir`, `nodes_subdir`, `index_file`, `processed_subdir`, `conflicts_subdir` must be **safe relative paths**: no absolute paths, no `..`, no drive letters.
+- `knowledge_dir` must not equal the vault root and must not overlap `frozen_paths` by prefix (otherwise config validation fails with exit code 1).
+- `state_dir` must be **outside** the vault (inside the vault it would be indexed by Obsidian and break the "actual changes are a subset of planned changes" check); otherwise config validation fails.
+- `index_file` must be a plain file name without directory separators.
+- `id_field` and `title_field` must appear in `managed_fields`; `index_columns` may only reference fields in `managed_fields`.
 
-## 2. 冻结区（只读）识别
+## 2. Frozen-zone (read-only) detection
 
-一个 `.md` 文件被判为冻结（不写入、不修改、不移动），当满足任一条件：
+A `.md` file is treated as frozen (never written, modified or moved) when any of these holds:
 
-| 规则 | 说明 |
+| Rule | Notes |
 |---|---|
-| 路径命中 `frozen_paths` | 精确匹配或以 `<path>/` 为前缀（相对 Vault 的 POSIX 路径） |
-| `维护/maintenance` 字段含 `frozen_markers` 之一 | 大小写不敏感的包含匹配；字段名由 `maintenance_field` 指定 |
-| 所在目录的「直接冻结文件占比」≥ `frozen_ratio` | 对每个目录单独统计（默认 ≥ 0.5） |
-| 目标位于冻结路径内 | 节点目标路径若被判为冻结，报 `FROZEN_TARGET` 冲突 |
+| Path matches `frozen_paths` | Exact match or `<path>/` prefix (POSIX path relative to the vault) |
+| `maintenance` field contains one of `frozen_markers` | Case-insensitive substring match; the field name is set by `maintenance_field` |
+| Share of directly frozen files in its directory >= `frozen_ratio` | Computed per directory (default >= 0.5) |
+| Target path lies inside a frozen zone | If a node target is judged frozen, report `FROZEN_TARGET` |
 
-**排除规则**：
+**Exclusion rules**:
 
-- `knowledge_dir` 整个子树不参与冻结判定——这是本工具自己的写入区（它自己的索引带 `auto-generated` 维护标记，不应被误判）。
-- `inbox_dir`（若位于 Vault 内）不参与采样、stem 索引、冻结判定与全库快照。
-- `ignore_dirs` 中的目录与所有以 `.` 开头的目录（`.obsidian` 除外，它会在快照校验中被单独证明未变）不参与采样。
+- The whole `knowledge_dir` subtree never takes part in frozen detection - it is this tool's own write area (its own index carries the `auto-generated` maintenance marker and must not be misjudged).
+- `inbox_dir` (when inside the vault) never takes part in sampling, the stem index, frozen detection or whole-vault snapshots.
+- Directories in `ignore_dirs` and all dot-directories (except `.obsidian`, which is proven unchanged by the snapshot check) never take part in sampling.
 
-## 3. 受管区域（唯一允许被改写的部分）
+## 3. Managed area (the only part allowed to change)
 
-对任意节点文件，本工具**只**维护：
+For any node file this tool **only** maintains:
 
-1. 受管 frontmatter 字段（`managed_fields` 列出的键）。
-2. 受管正文区块：
+1. Managed frontmatter fields (keys listed in `managed_fields`).
+2. The managed body block:
 
    ```markdown
-   <!-- vault-update:content:begin source-sha256=<64位十六进制> -->
-   （源文件正文）
+   <!-- vault-update:content:begin source-sha256=<64 hex chars> -->
+   (source body)
    <!-- vault-update:content:end -->
    ```
 
-3. 受管链接区块：
+3. The managed links block:
 
    ```markdown
    <!-- vault-update:links:begin -->
@@ -52,11 +52,11 @@
    <!-- vault-update:links:end -->
    ```
 
-4. 索引文件 `<knowledge_dir>/<index_file>` 整文件由本工具生成。
+4. The index file `<knowledge_dir>/<index_file>`, generated entirely by this tool.
 
-**区块之外**：手写正文、未受管 frontmatter 字段、注释、其他笔记——不解析、不改写。新增区块时追加在文件末尾；已有区块只替换边界内的行。
+**Outside the blocks**: handwritten body text, unmanaged frontmatter fields, comments and other notes are neither parsed nor rewritten. New blocks are appended at the end of the file; existing blocks are replaced only between their boundary lines.
 
-## 4. 节点版式（首次创建）
+## 4. Node layout (first creation)
 
 ```markdown
 ---
@@ -73,8 +73,8 @@ review_after: 2026-04-01
 
 # Demo node
 
-<!-- vault-update:content:begin source-sha256=… -->
-（源正文）
+<!-- vault-update:content:begin source-sha256=... -->
+(source body)
 <!-- vault-update:content:end -->
 
 <!-- vault-update:links:begin -->
@@ -86,55 +86,77 @@ review_after: 2026-04-01
 <!-- handwritten area: content below this line is never modified by vault-update -->
 ```
 
-- frontmatter 字段顺序 = `managed_fields` 顺序；列表写成块状 `- item`；字符串仅在必要时加引号。
-- 更新时若 `title` 变化且正文首个 `# ` 等于旧标题，会同步替换该 H1；否则 H1 视为手写、保持不动。
-- 链接去重规则：按 `target` 去重，保留首次出现的 label；顺序按源文件给出顺序。链接块每次从规范化结果渲染，值相同则**不写盘**。
-- 空链接块渲染为 `## Links` + 空行（若第一条链接出现后即更新为列表）。更新时若源未提供 `links` 字段，则保留节点既有链接块不动。
+- Frontmatter field order = `managed_fields` order; lists are written as block items (`- item`); strings are quoted only when necessary.
+- On update, if `title` changes and the first body `# ` heading equals the old title, that H1 is replaced too; otherwise the H1 is treated as handwritten and left alone.
+- Link deduplication: dedupe by `target`, keeping the label of the first occurrence; order follows the source file. The links block is rendered from the normalized result each time; if the value is identical, **nothing is written**.
+- An empty links block renders as `## Links` plus a blank line (updated to a list once the first link appears). If a source has no `links` field, the node's existing links block is left untouched.
 
-## 5. 字段合并语义
+## 5. Field merge semantics
 
-- 受管字段以**源文件**为准：源提供非空值时写入；源未提供时保留节点既有值；节点与源都没有时用配置 `default`。
-- 自动字段（`auto`）：
-  - `id` —— 恒等于节点 id；
-  - `today` / `today+N` —— 新建时写入；已有节点仅在本次确有变化（字段/正文/链接）时刷新为 `today` / `today+N`，无变化则保持原值（保证幂等）。
-- 必填字段在合并后仍为空 → 冲突 `SCHEMA_MISSING_REQUIRED`。
-- 枚举字段值不在 `values` → `SCHEMA_INVALID_VALUE`；列表字段任一项不在 `vocabulary` → `SCHEMA_INVALID_VALUE`；日期字段不是 `YYYY-MM-DD` → `SCHEMA_INVALID_VALUE`。
+- Managed fields take the **source** as authoritative: a non-empty source value is written; without one the node's existing value is kept; when neither has a value the configured `default` is used.
+- Auto fields (`auto`):
+  - `id` - always the node id;
+  - `today` / `today+N` - written on creation; existing nodes refresh them only when this run really has changes (field/body/links), otherwise the old value is kept (idempotence).
+- A required field still empty after merge -> `SCHEMA_MISSING_REQUIRED`.
+- Enum value outside `values` -> `SCHEMA_INVALID_VALUE`; list item outside `vocabulary` -> `SCHEMA_INVALID_VALUE`; date not `YYYY-MM-DD` -> `SCHEMA_INVALID_VALUE`.
 
-## 6. 幂等判定
+## 6. Idempotence rules
 
-- 节点「未变」= 合并后全部受管字段与既有相同，正文区块 inner 与源正文相同（或源未变），链接规范化结果与既有相同。
-- 未变 → 不写文件、不改 mtime、不刷新日期，报告记 `noop`。
-- 索引「未变」= 生成文本与既有索引字节相同 → 不写。
-- 重复运行时不会新增第二个节点或重复链接；同一批重复 `id` 的第二个源直接报 `DUPLICATE_SOURCE_ID`。
+- A node is "unchanged" when all merged managed fields equal the existing ones, the body block inner equals the source body (or the source is unchanged), and the normalized links equal the existing ones.
+- Unchanged -> no file write, mtime untouched, dates not refreshed, report shows `noop`.
+- The index is "unchanged" when the generated text equals the existing index bytes -> no write.
+- Repeated runs never add a second node or duplicate links; a second source in the same batch with the same `id` reports `DUPLICATE_SOURCE_ID`.
 
-## 7. 手工修改检测与回滚
+## 7. Manual-edit detection and rollback
 
-- 每次 apply 在 `state.json` 记录：节点 `managed_sha256`（受管字段值 + 受管正文 + 受管链接的规范化哈希）、`after_sha256`（整文件哈希）、`source_sha256`。
-- 下次更新前重算 `managed_sha256`：若与记录不一致，说明受管区或受管字段被手工改过 → `MANUAL_EDIT`，拒绝覆盖（用户确认后可加 `--accept-manual-edits`）。
-- 仅修改区块外手写内容不会改变 `managed_sha256`，更新照常进行且手写内容保留。
-- `rollback --run-id`：逐条校验当前文件哈希仍等于 manifest 的 `after_sha256`；通过则删除新建文件或从备份还原旧文件并恢复状态；不通过则拒绝该条并在输出中列出。
+- Each apply records in `state.json`: `managed_sha256` (normalized hash of managed field values + managed body + managed links), `after_sha256` (whole-file hash) and `source_sha256` for each node.
+- Before the next update `managed_sha256` is recomputed: if it differs from the record, the managed area or a managed field was edited by hand -> `MANUAL_EDIT`, overwrite refused (add `--accept-manual-edits` after user confirmation).
+- Editing only handwritten content outside the blocks does not change `managed_sha256`; updates proceed and handwritten content is preserved.
+- `rollback --run-id`: verifies for each file that the current hash still equals the manifest's `after_sha256`; if so, deletes new files or restores old ones from backups and restores state; otherwise the entry is refused and listed in the output.
 
-## 8. 快照校验
+## 8. Snapshot verification
 
-- apply 前后各对 Vault 做一次文件哈希快照（排除 `.git` 与 `ignore_dirs`，但保留 `.obsidian`）。
-- `实际变化集合 - 计划写入集合` 必须为空（`unexpected_changes`）。
-- `.obsidian/workspace.json` 与 `.obsidian/workspace-mobile.json` 的任何变化记为 `workspace_noise`（编辑器自身写入，不计违规）。
-- `changed_files`、`unexpected_changes`、`workspace_noise` 写入 manifest，便于审计。
+- Before and after an apply, the vault gets a file hash snapshot (excluding `.git` and `ignore_dirs`, keeping `.obsidian`).
+- `actual changes - planned writes` must be empty (`unexpected_changes`).
+- Any change to `.obsidian/workspace.json` or `.obsidian/workspace-mobile.json` counts as `workspace_noise` (written by the editor itself, not a violation).
+- `changed_files`, `unexpected_changes` and `workspace_noise` are written to the manifest for auditing.
 
-## 9. 文本与编码
+## 9. Text and encoding
 
-- 读取：UTF-8（容忍 BOM）；换行统一为 LF 后再计算哈希与解析。
-- 写入：UTF-8 无 BOM、行尾 LF、同目录临时文件 + `os.replace` 原子替换。
-- 单文件读取上限 `max_source_bytes`（默认 1,048,576 字节）。
+- Reading: UTF-8 (BOM tolerated); line endings normalized to LF before hashing and parsing.
+- Writing: UTF-8 without BOM, LF line endings, same-directory temp file + `os.replace` atomic replace.
+- Single-file read limit: `max_source_bytes` (default 1,048,576 bytes).
 
-## 10. 状态目录布局
+## 10. State directory layout
 
 ```
 <state_dir>/
-├── state.json            幂等与手改检测基线（nodes / index）
-├── profile.json          最近一次 bootstrap 采样
-├── config.suggested.json bootstrap 建议配置（占位）
-├── manifests/<run_id>.json
-├── reports/<run_id>.md
-└── backups/<run_id>/<相对 Vault 路径>…
+|-- state.json            idempotence and manual-edit baseline (nodes / index; since v2 also graph bookmark baseline)
+|-- profile.json          most recent bootstrap sample
+|-- config.suggested.json suggested config from bootstrap (placeholders)
+|-- manifests/<run_id>.json   v1: kind:"update" (updates/rollbacks); v2: kind:"graph" (graph presets, schema_version:2)
+|-- reports/<run_id>.md
+`-- backups/<run_id>/<vault-relative path>...   (graph runs back up .obsidian/bookmarks.json when it existed)
 ```
+
+### v2: `state.json` and `kind: "graph"` manifests
+
+- The `graph` field of `state.json` (appears after the first successful `graph` write; `bootstrap`/`update` never create it):
+
+  ```json
+  {
+    "mode": "strong",
+    "group_title": "Vault Update Graphs",
+    "managed_titles": ["Knowledge Graph - Strong", "Category Graph - area-a"],
+    "bookmarks_path": ".obsidian/bookmarks.json",
+    "after_sha256": "<whole-file hash after writing>",
+    "run_id": "<graph run_id>",
+    "updated_at": "2026-12-03T12:00:00+08:00"
+  }
+  ```
+
+  - `managed_titles` is the full set of preset titles written this time; on the next write, graph bookmarks in the group that are in the old `managed_titles` but not in the new presets are removed, while all other bookmarks stay as is.
+  - `mode` records the last chosen mode; it has lower priority than `--mode` of the current run and higher priority than config `graph.mode`.
+  - When rolling back a graph run whose `state_prev.graph` is `null`, `rollback` deletes the key, restoring the state of "no graph preset ever written".
+- A `manifests/<run_id>.json` with `kind == "graph"` contains: `schema_version: 2`, `kind: "graph"`, `mode`, `presets`, `weak_stats`, `files[]` (`path`, `before_sha256`, `after_sha256`, `existed`), `state_prev.graph`.
+- Whole-vault snapshot diffs before and after writing graph presets work like `update`: any change other than `.obsidian/bookmarks.json` (except `.obsidian/workspace*.json`) is recorded in `unexpected` and yields exit code 1.

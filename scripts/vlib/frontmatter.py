@@ -1,7 +1,7 @@
-"""frontmatter.py —— 零依赖的 YAML 子集解析、序列化与最小补丁。
+"""frontmatter.py - dependency-free YAML subset parser, serializer and minimal patcher.
 
-只覆盖本工具需要读写的类型：字符串、字符串列表、日期字符串。
-未受管字段只做行级保留，不解析、不重排。
+Only covers the types this tool reads and writes: strings, string lists, date strings.
+Unmanaged fields are preserved line by line; they are never parsed or reordered.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _LIST_ITEM_RE = re.compile(r"^\s*-\s?(.*)$")
 
 
 def split_document(text: str) -> tuple[str | None, str]:
-    """拆分文档为 (frontmatter 文本 | None, 正文)。调用方需先规范化为 LF。"""
+    """Split a document into (frontmatter text | None, body). Callers must normalize to LF first."""
     lines = text.split("\n")
     if not lines or lines[0].strip() != FM_DELIM:
         return None, text
@@ -26,7 +26,7 @@ def split_document(text: str) -> tuple[str | None, str]:
 
 
 def _entry_spans(fm_text: str) -> tuple[list[tuple[str, int, int]], list[str]]:
-    """切分顶层键的 [start, end) 行区间。缩进行/空行/注释归属前一个键。"""
+    """Split top-level keys into [start, end) line spans. Indented lines, blanks and comments belong to the previous key."""
     lines = fm_text.split("\n") if fm_text else []
     spans: list[tuple[str, int, int]] = []
     cur: tuple[str, int] | None = None
@@ -84,7 +84,7 @@ def _parse_scalar(s: str) -> Any:
     low = s.lower()
     if low in ("null", "~"):
         return None
-    # 其余（含数字、true/false、日期）一律按字符串保存，交由字段类型校验决定是否合法
+    # Everything else (numbers, true/false, dates) stays a string and is left to field type validation
     return s
 
 
@@ -108,7 +108,7 @@ def parse_entry_value(raw_lines: list[str]) -> Any:
                 break
         if all_list:
             return items
-        # 块标量 / 不支持的结构：折叠为字符串（只读保守处理）
+        # Block scalar / unsupported structure: fold into a string (conservative read-only handling)
         return "\n".join(ln.strip() for ln in cont)
     if rest.startswith("[") and rest.endswith("]") and len(rest) >= 2:
         inner = rest[1:-1].strip()
@@ -164,7 +164,7 @@ def dump_entry(key: str, value: Any) -> str:
 
 
 def patch(fm_text: str | None, updates: dict[str, Any]) -> str:
-    """只替换/追加 updates 的键，其余行原样保留。"""
+    """Replace or append only the keys in updates; every other line stays as is."""
     base = fm_text or ""
     spans, lines = _entry_spans(base)
     new_lines = list(lines)
@@ -188,7 +188,7 @@ def patch(fm_text: str | None, updates: dict[str, Any]) -> str:
 
 
 def compose(fm_text: str | None, body: str) -> str:
-    """把 frontmatter 与正文重新拼为完整文档（保持原始换行约定）。"""
+    """Reassemble frontmatter and body into a full document (keeps the original newline convention)."""
     fm = (fm_text or "").strip("\n")
     if fm == "":
         return body

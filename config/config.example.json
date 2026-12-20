@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "vault_path": "/path/to/your/vault",
   "knowledge_dir": "knowledge",
   "nodes_subdir": "nodes",
@@ -33,5 +33,27 @@
   "entry_points_heading": "Entry points",
   "index_title": "Knowledge Index",
   "max_source_bytes": 1048576,
-  "state_dir": "~/.vault-update/state"
+  "state_dir": "~/.vault-update/state",
+  "graph": {
+    "mode": "strong",
+    "category_field": "domains",
+    "status_field": "status",
+    "confidence_field": "confidence",
+    "group_title": "Vault Update Graphs",
+    "category_graphs": true,
+    "category_min_nodes": 2,
+    "write_bookmarks": true,
+    "require_obsidian_closed": true,
+    "titles": {
+      "strong": "Knowledge Graph - Strong",
+      "weak": "Knowledge Graph - Weak",
+      "category_prefix": "Category Graph - "
+    },
+    "weak": {
+      "exclude_status": ["archived"],
+      "exclude_confidence": ["low"],
+      "min_degree": 1,
+      "max_nodes": 200
+    }
+  }
 }

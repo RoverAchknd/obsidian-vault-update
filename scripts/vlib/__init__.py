@@ -1,1 +1,1 @@
-"""vlib —— obsidian-vault-update 的纯标准库实现包。"""
+"""vlib - standard-library implementation package for obsidian-vault-update."""
